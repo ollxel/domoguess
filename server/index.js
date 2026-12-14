@@ -1,12 +1,11 @@
 import express from 'express';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getBuildings } from './storage.js';
 import { liveDomofotoStream } from './live-scraper.js';
 import { haversineKm, scoreForDistance } from './scoring.js';
 
 const app = express();
-const port = Number(process.env.PORT || 4179);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 app.disable('x-powered-by');
 app.use(express.json({ limit: '32kb' }));
@@ -109,8 +108,8 @@ app.get('/api/stats', (_req, res) => {
 
 app.get('/api/round', async (_req, res) => {
   try {
-    // Wait for the live scraper to discover a fresh building. It keeps 3 more rounds
-    // prepared in the background while the player is inspecting the current photo.
+    // Wait for the live scraper to discover a fresh building. It prepares the next
+    // rounds in the background while the player is inspecting the current photo.
     const building = await liveDomofotoStream.nextRound();
     const photos = building.photos.filter((photo) => photo.playable !== false && photo.url).map((photo) => ({
       id: photo.id, url: photo.url, pageUrl: photo.pageUrl,
@@ -149,7 +148,21 @@ if (process.env.NODE_ENV === 'production') {
 }
 app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 app.use((error, _req, res, _next) => { console.error(error); res.status(500).json({ error: error.message || 'Internal server error.' }); });
-app.listen(port, '127.0.0.1', () => {
-  liveDomofotoStream.start();
-  console.log(`DomoGuess API: http://127.0.0.1:${port} · live Domofoto scraper active`);
-});
+export function startServer({ port = Number(process.env.PORT || 4179), host = '127.0.0.1' } = {}) {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port, host, () => {
+      liveDomofotoStream.start();
+      const address = server.address();
+      console.log(`DomoGuess API: http://${host}:${address.port} · live Domofoto scraper active`);
+      resolve(server);
+    });
+    server.once('error', reject);
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  startServer().catch((error) => {
+    console.error('DomoGuess server failed to start:', error);
+    process.exitCode = 1;
+  });
+}

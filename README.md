@@ -1,93 +1,200 @@
-# ДОМО — GeoGuessr по жилой архитектуре
+# DomoGuess
 
-Небольшая GeoGuessr-подобная игра по фотографиям типовых жилых домов России и СНГ. Источник — действующий сайт [Domofoto](https://domophoto.ru/). Парсер сначала считывает каталог населённых пунктов, случайно выбирает город, затем случайную карточку жилого дома с фотографией в списке этого города. Пока игрок угадывает, он готовит следующие восемь раундов в фоне. Предварительно собранного датасета и фиксированного лимита зданий нет.
+DomoGuess is a GeoGuessr-style architecture guessing game. Inspect real photographs of residential buildings from Russia and other CIS countries, place a guess on the map, and see how close you were.
 
-## Запуск на macOS
+The game retrieves buildings and photographs from [Domofoto](https://domophoto.ru/) while you play. It does not rely on a prebuilt seven-building sample or a paid maps API.
+
+![DomoGuess gameplay](docs/screenshots/gameplay.png)
+
+## Download and play
+
+You do not need Node.js, Python, Docker, a terminal, or any developer tools to play the desktop version. Download the installer for your operating system from the [latest GitHub release](https://github.com/ollxel/domoguess/releases/latest).
+
+| Operating system | Download | Installation |
+| --- | --- | --- |
+| Windows 10 or later | `DomoGuess-...-win-x64.exe` | Run the installer. DomoGuess will be added to the Start menu and desktop. |
+| macOS (Apple Silicon or Intel) | `DomoGuess-...-mac-...dmg` | Open the DMG and drag DomoGuess to Applications. |
+| Linux (x64) | `DomoGuess-...-linux-x64.AppImage` | Make the file executable, then double-click it or launch it from your file manager. |
+
+### Windows
+
+1. Open the [latest release](https://github.com/ollxel/domoguess/releases/latest).
+2. Download the Windows `.exe` installer.
+3. Double-click the downloaded file and wait for installation to finish.
+4. Start **DomoGuess** from the desktop shortcut or Start menu.
+
+If Windows SmartScreen displays an unknown-app warning, check that the installer came from this project's GitHub Releases page. The current builds are not code-signed.
+
+### macOS
+
+1. Open the [latest release](https://github.com/ollxel/domoguess/releases/latest).
+2. Download the `.dmg` file matching your Mac: `arm64` for Apple Silicon (M1/M2/M3/M4 and later), or `x64` for Intel.
+3. Open the DMG and drag **DomoGuess** into **Applications**.
+4. Open Applications and launch DomoGuess.
+
+The app is currently distributed without an Apple Developer ID signature or notarization. On the first launch, macOS may say that it cannot verify the developer. If you trust the download, Control-click DomoGuess in Applications, choose **Open**, and confirm. If macOS still blocks it, open **System Settings → Privacy & Security**, scroll to the security message, and choose **Open Anyway**.
+
+### Linux
+
+1. Open the [latest release](https://github.com/ollxel/domoguess/releases/latest).
+2. Download the `.AppImage` file.
+3. In your file manager, open the file's Properties and enable **Allow executing file as a program** (the wording varies by desktop environment).
+4. Double-click the AppImage to start DomoGuess.
+
+If your desktop environment does not offer that option, run this one-time command in the download folder:
 
 ```bash
-cd ~/projects/domoguess
-npm install
+chmod +x DomoGuess-*.AppImage
+```
+
+AppImage requires FUSE 2 compatibility on some distributions. If it does not start, install the distribution's `libfuse2` compatibility package or use your distribution's AppImage support instructions.
+
+## Screenshots
+
+### Inspect a building and place your guess
+
+![Gameplay view](docs/screenshots/gameplay.png)
+
+### Round results
+
+![Round results](docs/screenshots/round-result.png)
+
+## How the game works
+
+1. A locality is selected from the Domofoto catalogue of Russia and CIS countries.
+2. A residential building with an available photograph is selected from that locality.
+3. While you inspect the current building, the scraper prepares upcoming rounds in the background.
+4. Place a pin on the map and submit your guess.
+5. The result shows your location, the actual building location, the distance, score, building details, photo attribution, and the Domofoto source page.
+
+The city catalogue is shuffled as a cycle: a locality is not selected again until the current cycle has been exhausted. A new random order is generated for the next cycle. Each selected city is sampled for residential buildings with photographs; missing photos and non-residential buildings are skipped.
+
+The game supports multiple eligible photographs per building. Use the photo controls at the bottom of the viewer to inspect the other images of the same building.
+
+## Settings and controls
+
+- Zoom and pan the building photograph to inspect architectural details.
+- Click the map to place or move your guess.
+- Expand or pin the map when you need more room to choose a location.
+- Change the map style, color theme, accent color, music volume, and round auto-advance delay in Settings.
+- The original ambient soundtrack is optional and disabled by default.
+
+## Data, privacy, and network access
+
+DomoGuess runs its game server locally on your computer. The desktop app stores its working building cache and scraper state in the operating system's application-data directory. These files are not included in the installer and are not shared between users.
+
+An internet connection is required to retrieve Domofoto pages and photographs and to load OpenFreeMap map tiles. The game uses OpenStreetMap-based map data and does not require a paid API key. Photo authorship and licence information are shown in the round result when available.
+
+The scraper makes requests at a controlled pace and keeps a rolling queue of upcoming rounds. The local cache is a performance and deduplication aid, not a fixed-size game catalogue or an API quota.
+
+## Building the desktop app from source
+
+These instructions are for developers or contributors. Players should use the installers above instead.
+
+### Requirements
+
+- Node.js 22 LTS or later
+- npm (included with Node.js)
+- Git
+
+### Windows, macOS, and Linux
+
+1. Install Node.js from [nodejs.org](https://nodejs.org/) and Git from [git-scm.com](https://git-scm.com/downloads).
+2. Clone the repository and enter its folder:
+
+   ```bash
+   git clone https://github.com/ollxel/domoguess.git
+   cd domoguess
+   ```
+
+3. Install dependencies and run the checks:
+
+   ```bash
+   npm ci
+   npm test
+   ```
+
+4. Build and launch the desktop app:
+
+   ```bash
+   npm run desktop:dev
+   ```
+
+### Create an installer
+
+Build an installer for the current operating system:
+
+```bash
+npm run dist
+```
+
+Or choose a specific target:
+
+```bash
+npm run dist:mac
+npm run dist:win
+npm run dist:linux
+```
+
+The generated installers are written to `release/`.
+
+## Automated desktop releases
+
+GitHub Actions builds Windows, macOS, and Linux installers independently. To publish a release, push a version tag:
+
+```bash
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+The workflow runs the test suite, builds the web client, packages the desktop application on each operating system, and attaches the installers to a GitHub Release.
+
+The macOS build workflow produces both Apple Silicon (`arm64`) and Intel (`x64`) installers. The Windows build produces an x64 installer. The Linux build produces an x64 AppImage.
+
+## Development commands
+
+Run the web client and API separately for browser-based development:
+
+```bash
 npm run dev
 ```
 
-Открой `http://127.0.0.1:5173`. Vite поднимет React-клиент, а Express API запустится на `http://127.0.0.1:4179`.
+Open `http://127.0.0.1:5173`. The API listens on `http://127.0.0.1:4179`.
 
-Проверка API:
+Useful API endpoints:
 
-```bash
-curl http://127.0.0.1:4179/api/health
-curl http://127.0.0.1:4179/api/stats
-curl http://127.0.0.1:4179/api/round
-```
+- `GET /api/health` — server and scraper status
+- `GET /api/stats` — cache and stream statistics
+- `GET /api/round` — next building round
+- `POST /api/guess` — submit coordinates and calculate the score
 
-## Live-скрейпер Domofoto
+Run tests with `npm test` and build the web client with `npm run build`.
 
-1. Парсер читает каталог `https://domophoto.ru/cities/`, группирует ссылки по регионам и оставляет населённые пункты России, Беларуси, Казахстана, Кыргызстана, Узбекистана, Армении, Азербайджана, Молдовы и Таджикистана. Каталог сейчас содержит около 3,5 тыс. подходящих записей; он обновляется раз в 24 часа.
-2. Список городов перемешивается как колода: населённый пункт не повторяется до исчерпания текущего цикла. После цикла порядок формируется заново. Это не выбор из последних обновлений, поэтому раунды не застревают в нескольких городах.
-3. Для выбранного города парсер получает `/list.php?cid=ID`, читает полное число зданий и случайно выбирает позицию в этом списке. Страницы списка имеют шаг 30 записей (`st=30`, `st=60` и т. д.). Записи без фотографий и нежилые объекты пропускаются.
-4. Для кандидата открывается `/building/ID/`: координаты читаются из `initMap(...)`, адрес, серия и этажность — из `td.ds`. Все доступные фотографии этого здания читаются из `a.prw`/`img.f`; путь полноразмерного JPEG получается удалением `_s` у миниатюры. Фотографии с неоднозначной привязкой к нескольким домам и с Copyright/CC-BY-NC/CC-BY-ND не используются.
-5. В раунд передаются все подходящие фотографии одной карточки. Нижний переключатель показывает `ФОТО X ИЗ N`, а кнопки листают изображения этого же дома.
-
-Парсер поддерживает очередь из восьми готовых раундов и пополняет её во время угадывания. Между HTTP-запросами выдерживается пауза 2,2 секунды через общую очередь. Каталог, текущая перемешанная очередь городов и история недавно показанных зданий сохраняются в `server/data/live-stream-state.json`. `server/data/buildings.json` — рабочий кеш уже разобранных карточек и фотографий, а не заранее подготовленная игровая база. API `/api/health` и `/api/stats` показывает число городов, остаток текущего городского цикла, последнюю выбранную локацию и заполненность очереди.
-
-## Стабильность карты
-
-MapLibre получает стили Liberty/Bright/Positron/Dark через локальный API-прокси (`/api/map/*`). Прокси валидирует JSON, повторяет временно неудачные запросы и кеширует стили, TileJSON и sprite-файлы. Sprite и TileJSON URL преобразуются в абсолютные same-origin URL перед передачей в MapLibre. Это защищает загрузку стиля от пустых/оборванных JSON-ответов внешнего сервера.
-
-## Игровая механика
-
-- колесо мыши и кнопки масштаба увеличивают фотографию; при увеличении её можно перетаскивать;
-- клик по карте ставит точку;
-- карта стартует с обзором России и западной/центральной части СНГ; основные подписи городов показаны уже на обзорном масштабе, основные дороги остаются видимыми; карта расширяется при наведении и закрепляется кнопкой; `ResizeObserver` вызывает `map.resize()` для MapLibre;
-- после ответа поверх фотографии появляется центральное окно с мини-картой, двумя метками (догадка и настоящее место), соединяющей линией, расстоянием под картой, очками, адресом, серией, этажностью, автором/лицензией фото и ссылкой на карточку здания;
-- следующий раунд автоматически начинается через 5 секунд (можно изменить задержку в настройках или перейти сразу кнопкой); игра сейчас только одиночная;
-- очки: `round(5000 × exp(-distanceKm / 1400))`, максимум — 5 000;
-- город выбирается из текущего перемешанного списка RF/CIS, затем случайно выбирается одна запись жилого дома с фотографией в городском каталоге;
-- после карточки здания парсер извлекает координаты, метаданные и все подходящие фотографии одной карточки; неоднозначные и неподходящие по лицензии фотографии пропускаются;
-- очередь держит восемь готовых раундов; история городов/зданий и рабочий кеш сохраняются локально, но не ограничивают общее число найденных зданий;
-- настройки сохраняют светлую/тёмную тему, акцентный цвет, стиль карты, автопереход и громкость;
-- фоновая музыка — оригинальный 42-секундный инструментальный ambient-луп (`client/public/audio/ambient-loop.mp3`), выключена по умолчанию и включается пользователем.
-
-## Структура
+## Project structure
 
 ```text
 domoguess/
+├── .github/workflows/desktop-release.yml
+├── client/
+│   ├── public/audio/ambient-loop.mp3
+│   └── src/
+│       ├── App.jsx
+│       └── components/
+├── desktop/main.js          # Electron desktop entry point
+├── docs/screenshots/        # README screenshots
 ├── server/
-│   ├── data/buildings.json  # рабочий кеш объектов из live-парсера
-│   ├── data/live-stream-state.json # каталог, очередь городов и история раундов
-│   ├── index.js             # Express API
-│   ├── scraper.js           # Domofoto parser + CLI
-│   ├── scoring.js           # haversine + score
-│   ├── live-scraper.js      # city catalogue sampler + rolling 8-round queue
-│   ├── live-scraper.test.js # city/listing/photo parser and randomizer tests
-│   └── storage.js           # атомарная запись JSON
-└── client/
-    ├── index.html
-    ├── vite.config.js
-    └── src/
-        ├── App.jsx
-        ├── index.css
-        ├── main.jsx
-        └── components/
-            ├── MapPanel.jsx
-            └── PhotoViewer.jsx
+│   ├── index.js             # Express API and map proxy
+│   ├── live-scraper.js      # Domofoto city and building sampler
+│   ├── scoring.js            # Distance and score calculation
+│   └── storage.js            # Local JSON cache
+├── package.json
+└── README.md
 ```
 
-## Проверка
+## Deployment note
 
-```bash
-npm test
-```
+The desktop application is self-contained and runs the API locally. The live scraper uses a background process and persistent local storage, so deploying the current server unchanged to a serverless platform such as Vercel is not supported. A separate web deployment architecture will be needed before enabling Vercel. No deployment has been performed as part of this repository setup.
 
-Тесты проверяют каталог населённых пунктов, случайный выбор городов, разбор городских списков, восстановление нескольких фотографий одного дома, лицензии, жилой фильтр, извлечение координат, haversine и подсчёт очков.
+## Maps and attribution
 
-## Production build
-
-```bash
-npm run build
-npm start
-```
-
-Express раздаст `client/dist` и API с `http://127.0.0.1:4179`.
-
-Карта использует MapLibre GL JS и векторные стили OpenFreeMap (Liberty по умолчанию) на данных OpenMapTiles/OpenStreetMap. API-ключ не нужен; атрибуция отображается непосредственно на карте. Публичный сервер OpenFreeMap работает без регистрации и ключа, но предоставляется best-effort; его условия и атрибуцию проверь перед публичным развёртыванием. Музыкальный файл создан процедурно специально для игры и не содержит сторонних сэмплов.
+The map uses MapLibre GL JS with OpenFreeMap styles and OpenStreetMap-based data. No paid map API key is required. Map and photo availability depend on the upstream providers.

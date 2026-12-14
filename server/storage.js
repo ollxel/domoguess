@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_FILE = path.join(here, 'data', 'buildings.json');
+const dataDirectory = process.env.DOMOGUESS_DATA_DIR || path.join(here, 'data');
+export const DATA_FILE = path.join(dataDirectory, 'buildings.json');
 export function getBuildings() {
   try { const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); return Array.isArray(data) ? data : []; }
   catch (error) { if (error.code !== 'ENOENT') console.error('Cache read failed:', error.message); return []; }

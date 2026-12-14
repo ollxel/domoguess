@@ -7,7 +7,7 @@ import { getBuildings, upsertBuilding } from './storage.js';
 
 const BASE = 'https://domophoto.ru';
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const LIVE_STATE_FILE = path.join(here, 'data', 'live-stream-state.json');
+export const LIVE_STATE_FILE = path.join(process.env.DOMOGUESS_DATA_DIR || path.join(here, 'data'), 'live-stream-state.json');
 const PREFETCH_TARGET = 8;
 const WAIT_FOR_ROUND_MS = 90_000;
 const CATALOGUE_TTL_MS = 24 * 60 * 60 * 1000;

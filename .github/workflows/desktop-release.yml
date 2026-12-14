@@ -1,0 +1,59 @@
+name: Desktop release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build for ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            artifact: macOS
+            build_command: npm run dist:mac -- --x64 --arm64
+          - os: windows-latest
+            artifact: Windows
+            build_command: npm run dist:win
+          - os: ubuntu-latest
+            artifact: Linux
+            build_command: npm run dist:linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run tests
+        run: npm test
+      - name: Build web application
+        run: npm run build
+      - name: Package desktop application
+        run: ${{ matrix.build_command }}
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: DomoGuess-${{ matrix.artifact }}
+          path: release/*
+          if-no-files-found: error
+      - name: Publish GitHub release assets
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/*.dmg
+            release/*.exe
+            release/*.AppImage
