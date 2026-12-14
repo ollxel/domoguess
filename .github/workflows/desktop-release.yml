@@ -32,7 +32,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - name: Install Linux AppImage runtime dependency
         if: runner.os == 'Linux'
@@ -97,10 +97,37 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+  web:
+    name: Verify Vercel web deployment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run tests
+        run: npm test
+      - name: Build Vercel web output
+        run: npm run build:vercel
+      - name: Verify CDN assets
+        run: |
+          test -s public/index.html
+          test -s public/favicon.svg
+          test -s public/audio/ambient-loop.mp3
+          test -d public/assets
+          test -n "$(find public/assets -maxdepth 1 -type f -print -quit)"
+      - name: Smoke-test Vercel Express entry
+        run: npm run smoke:vercel
+
   publish:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, android]
+    needs: [build, android, web]
     runs-on: ubuntu-latest
     steps:
       - name: Download installers from all platforms

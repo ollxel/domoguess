@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PhotoViewer from './components/PhotoViewer.jsx';
 import { apiFetch } from './lib/api.js';
+const STATS_REFRESH_INTERVAL_MS = import.meta.env.VITE_DOMOGUESS_RUNTIME === 'vercel' ? 15_000 : 3_000;
 const MapPanel = lazy(() => import('./components/MapPanel.jsx'));
 const ResultMiniMap = lazy(() => import('./components/ResultMiniMap.jsx'));
 const SeriesQuizPanel = lazy(() => import('./components/SeriesQuizPanel.jsx'));
@@ -141,7 +142,7 @@ export default function App() {
     };
     refreshStreamStats();
     api('/api/catalogue').then(setCatalogue).catch(() => undefined);
-    const timer = window.setInterval(refreshStreamStats, 3000);
+    const timer = window.setInterval(refreshStreamStats, STATS_REFRESH_INTERVAL_MS);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
   const loadRound = useCallback(async (config = settings) => {
@@ -206,7 +207,7 @@ export default function App() {
     <audio ref={audioRef} src="/audio/ambient-loop.mp3" loop preload="none" />
     <main className="photo-fullscreen">
       {round && <PhotoViewer photos={round.photos} photoIndex={photoIndex} onPhotoChange={setPhotoIndex} />}
-      {!round && <div className="photo-empty"><span className="photo-empty-mark">⌂</span><strong>{loading ? 'Загружаем дом…' : 'Раунд не загружен'}</strong><span>Проверь локальный API и кеш Domofoto.</span></div>}
+      {!round && <div className="photo-empty"><span className="photo-empty-mark">⌂</span><strong>{loading ? 'Загружаем дом…' : 'Раунд не загружен'}</strong><span>{error ? 'Не удалось получить подходящий дом. Проверь соединение и попробуй снова.' : 'Ищем подходящий жилой дом в каталоге Domofoto.'}</span>{!loading && <button type="button" className="retry-round-button" onClick={() => loadRound()}>Повторить попытку ↻</button>}</div>}
       {loading && round && <div className="loading-shade"><span className="loader-ring" /></div>}
     </main>
     <header className="game-toolbar">

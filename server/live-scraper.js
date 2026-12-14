@@ -321,11 +321,14 @@ export class LiveDomofotoStream {
     this.recentBuildingSet = new Set(this.recentBuildingIds);
     this.waiters = [];
     this.workerRunning = false;
+    this.serverlessRequests = 0;
+    this.inFlightBuildingIds = new Set();
     this.started = false;
     this.configsByMode = new Map();
     this.roundDeadlineAt = Infinity;
     this.lastProgressAt = null;
     this.lastCity = this.state.lastCity || null;
+    this.cityCatalogueRefresh = null;
     this.seriesPool = new Set([
       ...FALLBACK_SERIES_POOL,
       ...this.state.seriesPool,
@@ -363,8 +366,8 @@ export class LiveDomofotoStream {
     }
   }
 
-  withinRequestBudget() {
-    return !process.env.VERCEL || Date.now() < this.roundDeadlineAt;
+  withinRequestBudget(deadlineAt = this.roundDeadlineAt) {
+    return !process.env.VERCEL || Date.now() < deadlineAt;
   }
 
   ensureWorker() {
@@ -396,15 +399,82 @@ export class LiveDomofotoStream {
     });
   }
 
+  async nextServerlessRound(config) {
+    const modeKey = JSON.stringify(config);
+    this.configsByMode.set(modeKey, config);
+    const queue = this.readyBuildingIdsByMode[modeKey] ||= [];
+    this.serverlessRequests += 1;
+    try {
+      while (queue.length) {
+        const id = String(queue.shift());
+        const building = this.records.get(id);
+        if (!building || !isHouseEligible(building, config.houseFilter)
+          || (config.gameMode === 'series' && !isGuessableSeries(building.series))
+          || !matchesGameConfig(building, { country: building.country, region: building.region }, config)) {
+          this.persist();
+          continue;
+        }
+        this.persist();
+        return building;
+      }
+
+      // A serverless request owns its mode and deadline. Never share activeModeKey,
+      // roundDeadlineAt or the local background worker with another visitor's request.
+      const deadlineAt = Date.now() + VERCEL_ROUND_BUDGET_MS;
+      await this.refreshCityCatalogue();
+      let building = null;
+      const { houseFilter } = config;
+      const requireSeries = config.gameMode === 'series';
+      for (let cityAttempt = 0; cityAttempt < Math.min(24, Math.max(1, this.state.cities.length))
+        && this.withinRequestBudget(deadlineAt); cityAttempt += 1) {
+        const city = this.nextCity(config);
+        if (!city) break;
+        building = await this.pickRandomResidentialBuilding(city, { houseFilter, requireSeries, config, deadlineAt });
+        if (building) {
+          this.lastCity = `${city.region}, ${city.name}`;
+          break;
+        }
+      }
+      if (!building) {
+        const reason = this.withinRequestBudget(deadlineAt)
+          ? 'В выбранных населённых пунктах пока не найден жилой дом с фотографией.'
+          : 'Поиск дома превысил лимит времени серверного запроса.';
+        throw new Error(`${reason} Попробуйте запросить раунд ещё раз.`);
+      }
+
+      const buildingId = String(building.id);
+      try {
+        this.saveBuilding(building);
+        this.records.set(buildingId, building);
+        this.rememberBuilding(building);
+        this.state.parsedBuildings += 1;
+        this.state.lastError = null;
+        this.lastProgressAt = new Date().toISOString();
+        this.persist();
+        return building;
+      } finally {
+        this.inFlightBuildingIds.delete(buildingId);
+      }
+    } catch (error) {
+      this.state.lastError = error.message;
+      this.persist();
+      throw error;
+    } finally {
+      this.serverlessRequests = Math.max(0, this.serverlessRequests - 1);
+    }
+  }
+
   async nextRound(houseFilter = 'all', options = {}) {
     this.start();
     const config = normalizeGameConfig({ ...options, houseFilter });
+    if (process.env.VERCEL) return this.nextServerlessRound(config);
+
     const normalizedFilter = config.houseFilter;
     const requireSeries = config.gameMode === 'series';
     this.activeModeKey = JSON.stringify(config);
     this.configsByMode.set(this.activeModeKey, config);
     this.readyBuildingIdsByMode[this.activeModeKey] ||= [];
-    this.roundDeadlineAt = process.env.VERCEL ? Date.now() + VERCEL_ROUND_BUDGET_MS : Infinity;
+    this.roundDeadlineAt = Infinity;
     for (;;) {
       const queue = this.readyBuildingIdsByMode[this.activeModeKey];
       if (queue.length) {
@@ -412,9 +482,7 @@ export class LiveDomofotoStream {
         const building = this.records.get(id);
         if (!building || !isHouseEligible(building, normalizedFilter) || (requireSeries && !isGuessableSeries(building.series)) || !matchesGameConfig(building, { country: building.country, region: building.region }, config)) { this.persist(); continue; }
         this.persist();
-        // Vercel Functions should finish their work with the response. A background
-        // prefetch can keep an invocation alive after the client has received its round.
-        if (!process.env.VERCEL) this.ensureWorker();
+        this.ensureWorker();
         return building;
       }
       this.ensureWorker();
@@ -436,16 +504,30 @@ export class LiveDomofotoStream {
 
   async refreshCityCatalogue() {
     if (this.state.cities.length && Date.now() - this.state.catalogueFetchedAt < CATALOGUE_TTL_MS) return;
-    const html = await this.fetchHtml(`${BASE}/cities/`, `${BASE}/`);
-    const cities = parseCityCatalogue(html);
-    if (!cities.length) throw new Error('В каталоге Domofoto не удалось найти населённые пункты России и СНГ.');
-    this.state.cities = cities;
-    this.state.cityBag = shuffle(cities.map((city) => String(city.id)), this.random);
-    this.state.cityTotals = {};
-    this.state.catalogueFetchedAt = Date.now();
-    this.state.catalogueRefreshes += 1;
-    this.lastProgressAt = new Date().toISOString();
-    this.persist();
+    // /api/catalogue and /api/round are requested together on first page load.
+    // Share one upstream request across concurrent requests to this warm Function.
+    if (this.cityCatalogueRefresh) {
+      await this.cityCatalogueRefresh;
+      return;
+    }
+    const refresh = (async () => {
+      const html = await this.fetchHtml(`${BASE}/cities/`, `${BASE}/`);
+      const cities = parseCityCatalogue(html);
+      if (!cities.length) throw new Error('В каталоге Domofoto не удалось найти населённые пункты России и СНГ.');
+      this.state.cities = cities;
+      this.state.cityBag = shuffle(cities.map((city) => String(city.id)), this.random);
+      this.state.cityTotals = {};
+      this.state.catalogueFetchedAt = Date.now();
+      this.state.catalogueRefreshes += 1;
+      this.lastProgressAt = new Date().toISOString();
+      this.persist();
+    })();
+    this.cityCatalogueRefresh = refresh;
+    try {
+      await refresh;
+    } finally {
+      if (this.cityCatalogueRefresh === refresh) this.cityCatalogueRefresh = null;
+    }
   }
 
   nextCity(config = null) {
@@ -470,7 +552,7 @@ export class LiveDomofotoStream {
     return city;
   }
 
-  async pickRandomResidentialBuilding(city, { houseFilter = 'all', requireSeries = false, config = {} } = {}) {
+  async pickRandomResidentialBuilding(city, { houseFilter = 'all', requireSeries = false, config = {}, deadlineAt = this.roundDeadlineAt } = {}) {
     const listUrl = `${BASE}/list.php?cid=${encodeURIComponent(city.id)}`;
     let firstHtml = null;
     let totalRecords = Number(this.state.cityTotals[String(city.id)] || 0);
@@ -491,14 +573,14 @@ export class LiveDomofotoStream {
     // Uniform rejection sampling: choose a record index from the full city list,
     // then reject entries without a photo or with a non-residential purpose.
     // Conditional on being playable, every listed building has the same chance.
-    for (let attempt = 0; attempt < MAX_CITY_DRAWS && this.withinRequestBudget(); attempt += 1) {
+    for (let attempt = 0; attempt < MAX_CITY_DRAWS && this.withinRequestBudget(deadlineAt); attempt += 1) {
       const recordIndex = randomInt(totalRecords, this.random);
       if (sampledIndices.has(recordIndex)) continue;
       sampledIndices.add(recordIndex);
       const offset = Math.floor(recordIndex / 30) * 30;
       let pageHtml = pageCache.get(offset);
       if (!pageHtml) {
-        if (!this.withinRequestBudget()) break;
+        if (!this.withinRequestBudget(deadlineAt)) break;
         pageHtml = await this.fetchHtml(`${listUrl}&st=${offset}`, `${BASE}/cities/${city.id}/`);
         pageCache.set(offset, pageHtml);
         this.state.listingPagesFetched += 1;
@@ -508,12 +590,21 @@ export class LiveDomofotoStream {
       const row = rows[recordIndex - offset];
       if (!row || !row.hasPhoto || !isHouseEligible(row, houseFilter)) continue;
       if (requireSeries && row.series && !isGuessableSeries(row.series)) continue;
-      if (this.recentBuildingSet.has(String(row.id))) continue;
+      const buildingId = String(row.id);
+      if (this.recentBuildingSet.has(buildingId) || this.inFlightBuildingIds.has(buildingId)) continue;
 
-      if (!this.withinRequestBudget()) break;
-      const buildingHtml = await this.fetchHtml(row.url, `${BASE}/list.php?cid=${city.id}`);
-      const parsed = parseLiveBuilding({ ...row, city }, buildingHtml);
+      if (!this.withinRequestBudget(deadlineAt)) break;
+      this.inFlightBuildingIds.add(buildingId);
+      let parsed;
+      try {
+        const buildingHtml = await this.fetchHtml(row.url, `${BASE}/list.php?cid=${city.id}`);
+        parsed = parseLiveBuilding({ ...row, city }, buildingHtml);
+      } catch (error) {
+        this.inFlightBuildingIds.delete(buildingId);
+        throw error;
+      }
       if (!parsed.ok || !isHouseEligible(parsed.building || row, houseFilter) || (requireSeries && !isGuessableSeries(parsed.building?.series)) || !matchesGameConfig(parsed.building, city, config) || (!config.includePlans && !parsed.building.photos.some((photo) => photo.kind !== 'plan'))) {
+        this.inFlightBuildingIds.delete(buildingId);
         this.state.rejectedBuildings += 1;
         this.state.lastError = parsed.reason || 'Здание не подходит под выбранный фильтр.';
         this.persist();
@@ -521,6 +612,7 @@ export class LiveDomofotoStream {
       }
       this.registerSeries(parsed.building.series);
       parsed.building.photos = shuffle(parsed.building.photos, this.random);
+      // Keep the reservation until the caller persists and remembers this building.
       return parsed.building;
     }
     this.state.rejectedCities += 1;
@@ -569,15 +661,20 @@ export class LiveDomofotoStream {
           continue;
         }
 
-        this.saveBuilding(building);
-        this.records.set(String(building.id), building);
-        readyQueue.push(String(building.id));
-        this.rememberBuilding(building);
-        this.state.parsedBuildings += 1;
-        this.state.lastError = null;
-        this.lastProgressAt = new Date().toISOString();
-        this.persist();
-        this.notifyWaiters();
+        const buildingId = String(building.id);
+        try {
+          this.saveBuilding(building);
+          this.records.set(buildingId, building);
+          readyQueue.push(buildingId);
+          this.rememberBuilding(building);
+          this.state.parsedBuildings += 1;
+          this.state.lastError = null;
+          this.lastProgressAt = new Date().toISOString();
+          this.persist();
+          this.notifyWaiters();
+        } finally {
+          this.inFlightBuildingIds.delete(buildingId);
+        }
       } catch (error) {
         this.state.lastError = error.message;
         this.persist();
@@ -602,8 +699,8 @@ export class LiveDomofotoStream {
   status() {
     return {
       mode: 'city-random',
-      scanning: this.workerRunning,
-      activeHouseFilter: this.activeModeKey,
+      scanning: process.env.VERCEL ? this.serverlessRequests > 0 : this.workerRunning,
+      activeHouseFilter: process.env.VERCEL ? 'per-request' : this.activeModeKey,
       ready: (this.readyBuildingIdsByMode[this.activeModeKey] || []).length,
       readyAll: this.readyBuildingIdsByMode.all.length,
       readyMulti: this.readyBuildingIdsByMode.multi.length,

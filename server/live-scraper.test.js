@@ -117,6 +117,27 @@ test('constructor catalogue exposes country-to-region relationships and known se
   } finally { temporary.cleanup(); }
 });
 
+test('concurrent first-page requests share one city-catalogue fetch', async () => {
+  const temporary = temporaryState();
+  let fetchCount = 0;
+  try {
+    const stream = new LiveDomofotoStream({
+      stateFile: temporary.file,
+      cachedBuildings: () => [],
+      fetchHtml: async () => {
+        fetchCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return cityCatalogueFixture;
+      }
+    });
+    await Promise.all(Array.from({ length: 5 }, () => stream.refreshCityCatalogue()));
+    assert.equal(fetchCount, 1);
+    assert.equal(stream.state.cities.length, 5);
+  } finally {
+    temporary.cleanup();
+  }
+});
+
 test('city bag samples unique localities before starting a new random cycle', () => {
   const temporary = temporaryState();
   try {
@@ -180,6 +201,89 @@ test('a cold serverless instance can build series choices without a warmed cache
     assert.equal(new Set(options).size, 4);
     assert.ok(options.includes('135Б'));
   } finally { temporary.cleanup(); }
+});
+
+test('a cold Vercel round is built inside its request without a background worker', async () => {
+  const temporary = temporaryState();
+  const previousVercel = process.env.VERCEL;
+  process.env.VERCEL = '1';
+  try {
+    const stream = new LiveDomofotoStream({
+      stateFile: temporary.file,
+      cachedBuildings: () => [],
+      saveBuilding: () => undefined,
+      random: () => 0,
+      prefetchTarget: 1
+    });
+    stream.fetchHtml = async (url) => {
+      if (url.endsWith('/cities/')) return cityCatalogueFixture;
+      if (url.includes('list.php?cid=3309')) return cityListingFixture;
+      if (url.includes('/building/367264/')) return buildingFixture;
+      throw new Error(`Unexpected fixture request: ${url}`);
+    };
+
+    const building = await stream.nextRound('all', {
+      floors: [9], countries: ['Россия'], regions: ['Россия, Астраханская область']
+    });
+
+    assert.equal(building.id, '367264');
+    assert.equal(building.floors, '9');
+    assert.deepEqual(building.coordinates, { lat: 46.352715099923, lon: 48.067470788956 });
+    assert.equal(stream.status().scanning, false, 'Vercel must not leave a background scraper running');
+    assert.equal(stream.serverlessRequests, 0);
+  } finally {
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+    temporary.cleanup();
+  }
+});
+
+test('concurrent Vercel requests keep independent filters and round deadlines', async () => {
+  const temporary = temporaryState();
+  const previousVercel = process.env.VERCEL;
+  process.env.VERCEL = '1';
+  let activeSelections = 0;
+  let maxActiveSelections = 0;
+  try {
+    const stream = new LiveDomofotoStream({
+      stateFile: temporary.file,
+      cachedBuildings: () => [],
+      saveBuilding: () => undefined,
+      random: () => 0,
+      waitForRoundMs: 100
+    });
+    stream.state.cities = [{ id: '3309', name: 'Астрахань', country: 'Россия', region: 'Россия, Астраханская область' }];
+    stream.state.cityBag = ['3309'];
+    stream.state.catalogueFetchedAt = Date.now();
+    stream.pickRandomResidentialBuilding = async (_city, { config }) => {
+      activeSelections += 1;
+      maxActiveSelections = Math.max(maxActiveSelections, activeSelections);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      activeSelections -= 1;
+      const floors = config.floors[0];
+      return {
+        id: `floor-${floors}`, address: 'Тестовая улица, 1', purpose: 'Жилой дом',
+        floors: String(floors), series: '135Б', country: 'Россия',
+        region: 'Россия, Астраханская область',
+        coordinates: { lat: 46.35, lon: 48.06 }, photos: [{ kind: 'exterior', url: 'https://example.test/house.jpg' }]
+      };
+    };
+
+    const fiveFloors = stream.nextRound('all', { floors: [5] });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const nineFloors = stream.nextRound('all', { floors: [9] });
+    const [fiveFloorBuilding, nineFloorBuilding] = await Promise.all([fiveFloors, nineFloors]);
+
+    assert.equal(fiveFloorBuilding.floors, '5');
+    assert.equal(nineFloorBuilding.floors, '9');
+    assert.equal(maxActiveSelections, 2, 'serverless rounds should progress concurrently');
+    assert.equal(stream.serverlessRequests, 0);
+    assert.equal(stream.status().scanning, false);
+  } finally {
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+    temporary.cleanup();
+  }
 });
 
 test('series answers contain four unique options including the correct series', () => {
