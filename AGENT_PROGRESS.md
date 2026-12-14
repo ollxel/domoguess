@@ -35,10 +35,18 @@
 - Vite reports a >500kB MapLibre chunk (about 1.1MB minified / 305kB gzip); it is an existing warning, not a build failure.
 - `npm audit --omit=dev` reports four moderate `css-what` findings under Cheerio. npm's proposed fix downgrades Cheerio to incompatible 0.22.0; no unsafe forced override was applied. Full audit also reports Electron/tooling findings requiring a separately planned major upgrade.
 
+## Live Vercel Frontend Failure and Fix (2026-12-14)
+- Initial unauthenticated request to the generated preview URL redirected through Vercel `/api/sso` to `/login`; `/api/stats` and favicon returned Vercel Authentication redirects. The page-level `default-src 'none'` CSP errors at that point came from the Vercel login page, not app CSP middleware.
+- On the next inspection, the deployment was publicly reachable: `/api/stats` returned HTTP 200, but `/` returned Express `Cannot GET /`; `/index.html`, `/favicon.svg`, all current hashed `/assets/*` JS/CSS files and ambient audio returned 404. Stable `https://domoguess.vercel.app/` now resolved to this deployment but also returned the same Express 404.
+- Root cause in app routing: frontend serving was intentionally disabled when `process.env.VERCEL` was set, relying solely on Vercel's `public/**` CDN. Vite generates `public/` during `build:vercel`, and `.gitignore` excludes it, so the running deployment did not expose the generated frontend assets through the expected path. The existing Vercel smoke test checked only API routes and missed this.
+- Vercel's current Express documentation confirms `express.static()` is ignored and `public/**` is the CDN path. Added a guarded Vercel Express `sendFile` fallback for `/`, built assets and SPA paths, explicit `/favicon.ico` → SVG compatibility, safe path traversal checks, and correct API miss fallthrough. Added `functions.index.js.includeFiles = "public/**"` so the Vite output is present in the Function bundle when the fallback is needed.
+- Expanded `scripts/smoke-vercel.mjs` to build-check actual index HTML, parse and fetch the emitted hashed JS/CSS, check both favicon paths, ensure missing assets remain 404, and confirm API misses still return JSON 404. It also asserts the `includeFiles` setting.
+- Local verification after the fix: `npm test` 26/26; `npm run build:vercel` passes (existing MapLibre chunk-size warning only); `npm run smoke:vercel` passes for HTML, emitted JS/CSS, both favicon paths, missing-asset 404, stats, guess validation and API JSON 404; `git diff --check` passes. Build output size is 2.5 MiB. Fix committed as `49adaba` (`fix(vercel): serve built frontend from express function`); live domain verification remains pending deployment.
+
 ## Next Steps
-1. Push the Express entrypoint fix to `main`; the connected Vercel project should automatically start a new deployment.
-2. Inspect the new Vercel build. The previous missing-Express-entrypoint error and internal-rewrite warning should both be gone.
-3. Confirm the first production deployment URL in the Vercel dashboard. If first-round latency is excessive for the chosen plan/region, review Function logs and Domofoto response times before adding persistent storage or a separate worker.
+1. Push commit `49adaba` to `main` so the connected Vercel project builds the frontend fallback.
+2. After that deployment is ready, verify root HTML, emitted JS/CSS, favicon and `/api/stats` over HTTPS.
+3. If the page still fails after those checks pass, inspect the fresh deployment's Function logs and browser console.
 
 ## Files Touched
 - `AGENT_PROGRESS.md`

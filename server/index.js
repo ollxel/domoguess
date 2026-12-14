@@ -197,6 +197,55 @@ if (process.env.NODE_ENV === 'production' && !process.env.VERCEL) {
   app.use(express.static(dist, { maxAge: '1h' }));
   app.get('/{*path}', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 }
+
+if (process.env.VERCEL) {
+  // Vercel's Express adapter does not support express.static(). Files in public/**
+  // normally come from its CDN, but this fallback also serves them from the
+  // Function bundle so a missing/static-asset routing rule cannot blank the SPA.
+  const frontendRoot = path.join(root, 'public');
+  const frontendIndex = path.join(frontendRoot, 'index.html');
+
+  app.get('/', (_req, res, next) => {
+    res.sendFile(frontendIndex, (error) => {
+      if (error && !res.headersSent) next(error);
+    });
+  });
+
+  // Some browsers request /favicon.ico even when the document declares an SVG.
+  app.get('/favicon.ico', (_req, res, next) => {
+    res.sendFile(path.join(frontendRoot, 'favicon.svg'), (error) => {
+      if (error && !res.headersSent) next(error);
+    });
+  });
+
+  app.get('/{*path}', (req, res, next) => {
+    let pathname;
+    try {
+      pathname = decodeURIComponent(req.path);
+    } catch {
+      return res.status(400).end();
+    }
+
+    // Leave API misses to the JSON 404 handler below; never fall back to HTML.
+    if (pathname === '/api' || pathname.startsWith('/api/')) return next();
+
+    const relativePath = pathname.replace(/^\/+/, '');
+    if (relativePath.includes('\0')) return res.status(400).end();
+    const assetPath = path.resolve(frontendRoot, relativePath);
+    if (assetPath !== frontendRoot && !assetPath.startsWith(`${frontendRoot}${path.sep}`)) {
+      return res.status(400).end();
+    }
+
+    // Keep asset failures as 404s; non-file paths receive the SPA entry point.
+    const target = path.extname(relativePath) ? assetPath : frontendIndex;
+    res.sendFile(target, (error) => {
+      if (!error || res.headersSent) return;
+      if (error.status === 404 || error.statusCode === 404) return res.status(404).end();
+      next(error);
+    });
+  });
+}
+
 app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 app.use((error, _req, res, _next) => { console.error(error); res.status(500).json({ error: error.message || 'Internal server error.' }); });
 export { app };
