@@ -10,7 +10,7 @@ import {
   parseCityCatalogue,
   parseCityListingSummary,
   parseLiveBuilding,
-  isResidentialBuilding
+  getFloorCount, isHouseEligible, isGuessableSeries, isResidentialBuilding
 } from './live-scraper.js';
 import { load } from 'cheerio';
 
@@ -125,4 +125,45 @@ test('only residential buildings are eligible for a guessing round', () => {
   assert.equal(isResidentialBuilding({ series: '135Б', purpose: 'Жилой дом', floors: '9' }), true);
   assert.equal(isResidentialBuilding({ series: 'Трамвайные депо', purpose: 'Депо', floors: '1' }), false);
   assert.equal(isResidentialBuilding({ series: 'Детские ясли, сады и ясли-сады', purpose: 'Детский сад', floors: '2' }), false);
+});
+
+
+test('all-houses filter accepts private and low-rise residential houses', () => {
+  assert.equal(isHouseEligible({ address: 'Частный дом', purpose: 'Индивидуальный жилой дом', floors: '1', hasPhoto: true }, 'all'), true);
+  assert.equal(isHouseEligible({ address: 'Жилой дом', purpose: 'Жилой дом', floors: '1', hasPhoto: true }, 'all'), true);
+});
+
+test('multi-storey filter requires at least two floors and rejects private houses', () => {
+  assert.equal(getFloorCount('2'), 2);
+  assert.equal(getFloorCount('9 этажей'), 9);
+  assert.equal(getFloorCount(''), 0);
+  assert.equal(isHouseEligible({ address: 'Панельный дом', purpose: 'Жилой дом', series: '1-464Д', floors: '5', hasPhoto: true }, 'multi'), true);
+  assert.equal(isHouseEligible({ address: 'Дом на две семьи', purpose: 'Жилой дом', series: '', floors: '2', hasPhoto: true }, 'multi'), true);
+  assert.equal(isHouseEligible({ address: 'Частный дом', purpose: 'Индивидуальный жилой дом', floors: '3', hasPhoto: true }, 'multi'), false);
+  assert.equal(isHouseEligible({ address: 'Коттедж', purpose: 'Частный жилой дом', floors: '2', hasPhoto: true }, 'multi'), false);
+  assert.equal(isHouseEligible({ address: 'Одноэтажный жилой дом', purpose: 'Жилой дом', floors: '1', hasPhoto: true }, 'multi'), false);
+  assert.equal(isHouseEligible({ address: 'Школа', purpose: 'Школа', floors: '3', hasPhoto: true }, 'multi'), false);
+});
+
+test('series mode accepts actual series codes and rejects catalogue group labels', () => {
+  assert.equal(isGuessableSeries('1-464Д'), true);
+  assert.equal(isGuessableSeries('135Б'), true);
+  assert.equal(isGuessableSeries('П46'), true);
+  assert.equal(isGuessableSeries('Больницы'), false);
+  assert.equal(isGuessableSeries('ЭЖИП'), true);
+  assert.equal(isGuessableSeries('Типовые и повторно применяемые проекты и серии кирпичных жилых домов'), false);
+  assert.equal(isGuessableSeries('Индивидуальные проекты монолитных каркасных жилых домов'), false);
+  assert.equal(isGuessableSeries(''), false);
+});
+
+test('series answers contain four unique options including the correct series', () => {
+  const temporary = temporaryState();
+  try {
+    const cached = ['1-464Д', '1-447Ю', '135Б', 'П46', '1-515/5', '1-511'].map((series, index) => ({ id: String(index), series, photos: [] }));
+    const stream = new LiveDomofotoStream({ stateFile: temporary.file, random: () => 0.41, cachedBuildings: () => cached });
+    const options = stream.makeSeriesOptions('1-464Д');
+    assert.equal(options.length, 4);
+    assert.equal(new Set(options).size, 4);
+    assert.ok(options.includes('1-464Д'));
+  } finally { temporary.cleanup(); }
 });

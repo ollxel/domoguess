@@ -13,6 +13,9 @@ const WAIT_FOR_ROUND_MS = 90_000;
 const CATALOGUE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CITY_DRAWS = 28;
 const MAX_RECENT_BUILDINGS = 4_000;
+const HOUSE_FILTERS = ['all', 'multi'];
+const PRIVATE_HOUSE = /индивидуальн|частн(?:ый|ого|ому|ом)?\s+(?:жил(?:ой|ого|ому)\s+)?дом|одноквартирн|коттедж|ижс|садов(?:ый|ого)\s+дом|дачн(?:ый|ого)\s+дом|single[- ]family/i;
+const GENERIC_SERIES_LABEL = /этажн|квартирн|проект|типовые|деревянн|кирпичн|жилых|индивидуальн|домов|строительств|панельн|общежити|серии и проекты|каталог/i;
 const MAX_PHOTOS_PER_BUILDING = 24;
 const RETRY_DELAY_MS = 4_000;
 
@@ -39,9 +42,10 @@ const randomInt = (max, random = Math.random) => Math.min(max - 1, Math.floor(ra
 
 function freshState() {
   return {
-    version: 2,
+    version: 3,
     cities: [], cityBag: [], cityTotals: {}, catalogueFetchedAt: 0,
-    readyBuildingIds: [], recentBuildingIds: [], lastCity: null,
+    readyBuildingIdsByMode: { all: [], multi: [], 'all:series': [], 'multi:series': [] },
+    recentBuildingIds: [], seriesPool: [], lastCity: null,
     parsedBuildings: 0, rejectedBuildings: 0, rejectedCities: 0,
     cityDraws: 0, listingPagesFetched: 0, catalogueRefreshes: 0,
     lastError: null
@@ -51,13 +55,20 @@ function freshState() {
 function readState(filePath = LIVE_STATE_FILE) {
   try {
     const saved = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (saved.version !== 2) return freshState();
+    if (![2, 3].includes(saved.version)) return freshState();
+    const readyByMode = saved.readyBuildingIdsByMode || { all: saved.readyBuildingIds || [] };
     return {
-      ...freshState(), ...saved,
+      ...freshState(), ...saved, version: 3,
       cities: Array.isArray(saved.cities) ? saved.cities : [],
       cityBag: Array.isArray(saved.cityBag) ? saved.cityBag.map(String) : [],
-      readyBuildingIds: Array.isArray(saved.readyBuildingIds) ? saved.readyBuildingIds.map(String) : [],
+      readyBuildingIdsByMode: {
+        all: Array.isArray(readyByMode.all) ? readyByMode.all.map(String) : [],
+        multi: Array.isArray(readyByMode.multi) ? readyByMode.multi.map(String) : [],
+        'all:series': Array.isArray(readyByMode['all:series']) ? readyByMode['all:series'].map(String) : [],
+        'multi:series': Array.isArray(readyByMode['multi:series']) ? readyByMode['multi:series'].map(String) : []
+      },
       recentBuildingIds: Array.isArray(saved.recentBuildingIds) ? saved.recentBuildingIds.map(String).slice(-MAX_RECENT_BUILDINGS) : [],
+      seriesPool: Array.isArray(saved.seriesPool) ? saved.seriesPool.map(clean).filter(isGuessableSeries).slice(-1500) : [],
       cityTotals: saved.cityTotals && typeof saved.cityTotals === 'object' ? saved.cityTotals : {}
     };
   } catch (error) {
@@ -152,6 +163,30 @@ export function isClearlyNonResidentialCandidate(candidate = {}) {
   return NON_RESIDENTIAL.test(text) || !/жил(?:ой|ое|ые|ого|ому)|многоквартирн/i.test(String(candidate.purpose || ''));
 }
 
+export function getFloorCount(value) {
+  const match = String(value ?? '').match(/\d+/);
+  return match ? Number(match[0]) : 0;
+}
+
+export function isGuessableSeries(value) {
+  const series = clean(value);
+  if (!series || series.length > 36 || GENERIC_SERIES_LABEL.test(series)) return false;
+  const coded = /^(?:(?:1|2|ii|iii|iv|п|и|к|э)\s*[-–]\s*[\wа-яё/]+|[а-яё]{1,4}\s*[-–]?\s*\d{1,4}[а-яё]?|[0-9]{2,4}[а-яё]?)$/i;
+  const acronym = /^[А-ЯЁ]{2,8}$/u;
+  return coded.test(series) || acronym.test(series);
+}
+
+export function isHouseEligible(candidate = {}, houseFilter = 'all') {
+  const title = candidate.title || candidate.address || '';
+  const purpose = candidate.purpose || '';
+  const series = candidate.series || '';
+  const floors = candidate.floors || '';
+  if (!isResidentialBuilding({ title, series, purpose, floors })) return false;
+  if (houseFilter !== 'multi') return true;
+  if (PRIVATE_HOUSE.test(`${title} ${purpose} ${series}`)) return false;
+  return getFloorCount(floors) >= 2;
+}
+
 export function isResidentialBuilding({ title = '', series = '', purpose = '', floors = '' } = {}) {
   const text = `${title} ${series} ${purpose}`.toLocaleLowerCase('ru');
   if (NON_RESIDENTIAL.test(text)) return false;
@@ -211,8 +246,10 @@ export function parseLiveBuilding(candidate, html) {
   const coordinates = getCoordinates(html, $);
   const buildingId = String(candidate.id);
   const title = clean($('h1').first().text()) || `Здание ${buildingId}`;
-  const series = clean($('a[href^="/projects/"]').filter((_, el) => /\/projects\/\d+\//.test($(el).attr('href') || '')).first().text())
+  const seriesLink = $('a[href^="/projects/"]').filter((_, el) => /\/projects\/\d+\//.test($(el).attr('href') || '')).first();
+  const series = clean(seriesLink.text())
     || clean($('td.ds').filter((_, el) => /серия/i.test($(el).text())).first().next('td').text()) || candidate.series || null;
+  const seriesUrl = seriesLink.attr('href') ? new URL(seriesLink.attr('href'), BASE).href : null;
   const purpose = fields.purpose || candidate.purpose || 'Жилой дом';
   const locationText = fields.locationText || null;
   const city = fields.city || candidate.city?.name || null;
@@ -245,7 +282,7 @@ export function parseLiveBuilding(candidate, html) {
     building: {
       id: buildingId, source: 'domophoto-live', sourceUrl: candidate.url,
       title, locationText, city, street: fields.street || candidate.address,
-      series, floors: fields.floors || candidate.floors || null,
+      series, seriesUrl, floors: fields.floors || candidate.floors || null,
       construction: fields.construction, purpose, coordinates,
       photos, scrapedAt: new Date().toISOString()
     }
@@ -262,7 +299,10 @@ export class LiveDomofotoStream {
     this.saveBuilding = saveBuilding;
     this.state = readState(stateFile);
     this.records = new Map(cachedBuildings().map((building) => [String(building.id), building]));
-    this.readyBuildingIds = this.state.readyBuildingIds.filter((id) => this.records.has(String(id)));
+    this.readyBuildingIdsByMode = Object.fromEntries(['all', 'multi', 'all:series', 'multi:series'].map((key) => [
+      key, this.state.readyBuildingIdsByMode[key].filter((id) => this.records.has(String(id)))
+    ]));
+    this.activeModeKey = 'all';
     this.recentBuildingIds = [...new Set(this.state.recentBuildingIds.map(String))].slice(-MAX_RECENT_BUILDINGS);
     this.recentBuildingSet = new Set(this.recentBuildingIds);
     this.waiters = [];
@@ -270,6 +310,10 @@ export class LiveDomofotoStream {
     this.started = false;
     this.lastProgressAt = null;
     this.lastCity = this.state.lastCity || null;
+    this.seriesPool = new Set([
+      ...this.state.seriesPool,
+      ...[...this.records.values()].map((building) => clean(building.series)).filter(isGuessableSeries)
+    ]);
   }
 
   start() {
@@ -279,8 +323,9 @@ export class LiveDomofotoStream {
   }
 
   persist() {
-    this.state.readyBuildingIds = this.readyBuildingIds;
+    this.state.readyBuildingIdsByMode = this.readyBuildingIdsByMode;
     this.state.recentBuildingIds = this.recentBuildingIds.slice(-MAX_RECENT_BUILDINGS);
+    this.state.seriesPool = [...this.seriesPool].slice(-1500);
     this.state.lastCity = this.lastCity;
     writeState(this.state, this.stateFile);
   }
@@ -302,7 +347,8 @@ export class LiveDomofotoStream {
       console.error('[Domofoto city sampler]', error);
     }).finally(() => {
       this.workerRunning = false;
-      if (this.started && this.readyBuildingIds.length < this.prefetchTarget) {
+      const pendingQueue = this.readyBuildingIdsByMode[this.activeModeKey] || [];
+      if (this.started && pendingQueue.length < this.prefetchTarget) {
         setTimeout(() => this.ensureWorker(), this.state.lastError ? RETRY_DELAY_MS : 0);
       }
     });
@@ -319,13 +365,16 @@ export class LiveDomofotoStream {
     });
   }
 
-  async nextRound() {
+  async nextRound(houseFilter = 'all', { requireSeries = false } = {}) {
     this.start();
+    const normalizedFilter = HOUSE_FILTERS.includes(houseFilter) ? houseFilter : 'all';
+    this.activeModeKey = `${normalizedFilter}${requireSeries ? ':series' : ''}`;
     for (;;) {
-      if (this.readyBuildingIds.length) {
-        const id = String(this.readyBuildingIds.shift());
+      const queue = this.readyBuildingIdsByMode[this.activeModeKey];
+      if (queue.length) {
+        const id = String(queue.shift());
         const building = this.records.get(id);
-        if (!building) { this.persist(); continue; }
+        if (!building || !isHouseEligible(building, normalizedFilter) || (requireSeries && !isGuessableSeries(building.series))) { this.persist(); continue; }
         this.persist();
         this.ensureWorker();
         return building;
@@ -333,6 +382,18 @@ export class LiveDomofotoStream {
       this.ensureWorker();
       await this.waitForReady();
     }
+  }
+
+  registerSeries(value) {
+    const series = clean(value);
+    if (isGuessableSeries(series)) this.seriesPool.add(series);
+  }
+
+  makeSeriesOptions(correctSeries) {
+    this.registerSeries(correctSeries);
+    const distractors = shuffle([...this.seriesPool].filter((series) => series !== clean(correctSeries)), this.random).slice(0, 3);
+    if (distractors.length < 3) throw new Error('Пока недостаточно известных серий для режима угадывания серии.');
+    return shuffle([clean(correctSeries), ...distractors], this.random);
   }
 
   async refreshCityCatalogue() {
@@ -363,7 +424,7 @@ export class LiveDomofotoStream {
     return city;
   }
 
-  async pickRandomResidentialBuilding(city) {
+  async pickRandomResidentialBuilding(city, { houseFilter = 'all', requireSeries = false } = {}) {
     const listUrl = `${BASE}/list.php?cid=${encodeURIComponent(city.id)}`;
     let firstHtml = null;
     let totalRecords = Number(this.state.cityTotals[String(city.id)] || 0);
@@ -396,19 +457,21 @@ export class LiveDomofotoStream {
         this.state.listingPagesFetched += 1;
       }
       const rows = parseCityBuildingRows(pageHtml);
+      rows.forEach((item) => this.registerSeries(item.series));
       const row = rows[recordIndex - offset];
-      if (!row || !row.hasPhoto || !/жил(?:ой|ое|ые)|многоквартирн/i.test(row.purpose || '')) continue;
-      if (NON_RESIDENTIAL.test(`${row.address} ${row.series} ${row.purpose}`)) continue;
+      if (!row || !row.hasPhoto || !isHouseEligible(row, houseFilter)) continue;
+      if (requireSeries && !isGuessableSeries(row.series)) continue;
       if (this.recentBuildingSet.has(String(row.id))) continue;
 
       const buildingHtml = await this.fetchHtml(row.url, `${BASE}/list.php?cid=${city.id}`);
       const parsed = parseLiveBuilding({ ...row, city }, buildingHtml);
-      if (!parsed.ok) {
+      if (!parsed.ok || !isHouseEligible(parsed.building || row, houseFilter) || (requireSeries && !isGuessableSeries(parsed.building?.series))) {
         this.state.rejectedBuildings += 1;
-        this.state.lastError = parsed.reason;
+        this.state.lastError = parsed.reason || 'Здание не подходит под выбранный фильтр.';
         this.persist();
         continue;
       }
+      this.registerSeries(parsed.building.series);
       parsed.building.photos = shuffle(parsed.building.photos, this.random);
       return parsed.building;
     }
@@ -426,8 +489,11 @@ export class LiveDomofotoStream {
     }
   }
 
-  async pump() {
-    while (this.started && this.readyBuildingIds.length < this.prefetchTarget) {
+  async pump(modeKey = this.activeModeKey) {
+    const [houseFilter, seriesSuffix] = modeKey.split(':');
+    const requireSeries = seriesSuffix === 'series';
+    const readyQueue = this.readyBuildingIdsByMode[modeKey];
+    while (this.started && this.activeModeKey === modeKey && readyQueue.length < this.prefetchTarget) {
       this.state.lastError = null;
       try {
         await this.refreshCityCatalogue();
@@ -437,7 +503,7 @@ export class LiveDomofotoStream {
         for (let cityAttempt = 0; cityAttempt < Math.min(24, Math.max(1, this.state.cities.length)); cityAttempt += 1) {
           const city = this.nextCity();
           if (!city) break;
-          building = await this.pickRandomResidentialBuilding(city);
+          building = await this.pickRandomResidentialBuilding(city, { houseFilter, requireSeries });
           if (building) {
             this.lastCity = `${city.region}, ${city.name}`;
             break;
@@ -452,7 +518,7 @@ export class LiveDomofotoStream {
 
         this.saveBuilding(building);
         this.records.set(String(building.id), building);
-        this.readyBuildingIds.push(String(building.id));
+        readyQueue.push(String(building.id));
         this.rememberBuilding(building);
         this.state.parsedBuildings += 1;
         this.state.lastError = null;
@@ -472,8 +538,11 @@ export class LiveDomofotoStream {
     return {
       mode: 'city-random',
       scanning: this.workerRunning,
-      ready: this.readyBuildingIds.length,
-      pending: Math.max(0, this.prefetchTarget - this.readyBuildingIds.length),
+      activeHouseFilter: this.activeModeKey,
+      ready: (this.readyBuildingIdsByMode[this.activeModeKey] || []).length,
+      readyAll: this.readyBuildingIdsByMode.all.length,
+      readyMulti: this.readyBuildingIdsByMode.multi.length,
+      pending: Math.max(0, this.prefetchTarget - (this.readyBuildingIdsByMode[this.activeModeKey] || []).length),
       parsed: this.state.parsedBuildings,
       rejected: this.state.rejectedBuildings,
       cached: this.records.size,
@@ -481,6 +550,7 @@ export class LiveDomofotoStream {
       cityCount: this.state.cities.length,
       citiesRemainingThisCycle: this.state.cityBag.length,
       cityDraws: this.state.cityDraws,
+      seriesCount: this.seriesPool.size,
       lastCity: this.lastCity,
       lastProgressAt: this.lastProgressAt,
       lastError: this.state.lastError

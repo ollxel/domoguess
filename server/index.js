@@ -106,23 +106,43 @@ app.get('/api/stats', (_req, res) => {
   res.json({ buildings: buildings.length, photos: buildings.reduce((sum, item) => sum + item.photos.filter((p) => p.playable !== false).length, 0), source: 'domophoto.ru', stream: liveDomofotoStream.status() });
 });
 
-app.get('/api/round', async (_req, res) => {
+app.get('/api/round', async (req, res) => {
   try {
-    // Wait for the live scraper to discover a fresh building. It prepares the next
-    // rounds in the background while the player is inspecting the current photo.
-    const building = await liveDomofotoStream.nextRound();
+    const houseFilter = req.query.houseFilter === 'multi' ? 'multi' : 'all';
+    const gameMode = req.query.gameMode === 'series' ? 'series' : 'location';
+    // Each filter/mode has its own prepared queue. Multi-storey rounds never reuse
+    // detached private houses, and series rounds only contain a known project code.
+    const building = await liveDomofotoStream.nextRound(houseFilter, { requireSeries: gameMode === 'series' });
     const photos = building.photos.filter((photo) => photo.playable !== false && photo.url).map((photo) => ({
       id: photo.id, url: photo.url, pageUrl: photo.pageUrl,
       author: photo.author, authorUrl: photo.authorUrl, license: photo.license
     }));
     if (!photos.length) return res.status(503).json({ error: 'У найденного здания нет доступной фотографии.' });
-    // Coordinates and address remain server-side until POST /api/guess.
-    res.set('Cache-Control', 'no-store').json({
-      id: String(building.id), label: building.series || 'Жилой дом', floors: building.floors || null, photos
-    });
+    const response = { id: String(building.id), gameMode, houseFilter, photos };
+    if (gameMode === 'series') response.seriesOptions = liveDomofotoStream.makeSeriesOptions(building.series);
+    // The series answer and all location metadata remain server-side until submit.
+    res.set('Cache-Control', 'no-store').json(response);
   } catch (error) {
     res.status(503).json({ error: error.message, stream: liveDomofotoStream.status() });
   }
+});
+
+app.post('/api/series-guess', (req, res) => {
+  const { roundId, series } = req.body || {};
+  const selectedSeries = String(series || '').trim();
+  if (!roundId || !selectedSeries || selectedSeries.length > 64) {
+    return res.status(400).json({ error: 'Нужны roundId и обозначение серии.' });
+  }
+  const building = playableBuildings().find((item) => String(item.id) === String(roundId));
+  if (!building) return res.status(404).json({ error: 'Раунд не найден. Запросите следующий раунд.' });
+  if (!building.series) return res.status(422).json({ error: 'У этого здания не указана серия. Запросите следующий раунд.' });
+  const correct = selectedSeries.localeCompare(building.series, 'ru', { sensitivity: 'base' }) === 0;
+  res.json({
+    mode: 'series', correct, score: correct ? 5000 : 0,
+    chosenSeries: selectedSeries, series: building.series, seriesUrl: building.seriesUrl,
+    locationText: building.locationText, city: building.city,
+    floors: building.floors, construction: building.construction, sourceUrl: building.sourceUrl
+  });
 });
 
 app.post('/api/guess', (req, res) => {

@@ -2,8 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import PhotoViewer from './components/PhotoViewer.jsx';
 const MapPanel = lazy(() => import('./components/MapPanel.jsx'));
 const ResultMiniMap = lazy(() => import('./components/ResultMiniMap.jsx'));
+const SeriesQuizPanel = lazy(() => import('./components/SeriesQuizPanel.jsx'));
 
-const DEFAULT_SETTINGS = { autoAdvance: true, delaySeconds: 5, mapStyle: 'liberty', theme: 'dark', accent: 'amber', musicEnabled: false, musicVolume: 24 };
+const DEFAULT_SETTINGS = { autoAdvance: true, delaySeconds: 5, mapStyle: 'liberty', theme: 'dark', accent: 'amber', musicEnabled: false, musicVolume: 24, houseFilter: 'all', gameMode: 'location' };
 function readSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem('domoguess-settings') || '{}');
@@ -11,7 +12,9 @@ function readSettings() {
       theme: ['dark','light'].includes(saved.theme) ? saved.theme : 'dark',
       accent: ['amber','green','blue','rose','violet'].includes(saved.accent) ? saved.accent : 'amber',
       musicEnabled: false,
-      musicVolume: Math.max(0, Math.min(100, Number(saved.musicVolume ?? 24))) };
+      musicVolume: Math.max(0, Math.min(100, Number(saved.musicVolume ?? 24))),
+      houseFilter: ['all', 'multi'].includes(saved.houseFilter) ? saved.houseFilter : 'all',
+      gameMode: ['location', 'series'].includes(saved.gameMode) ? saved.gameMode : 'location' };
   } catch { return DEFAULT_SETTINGS; }
 }
 async function api(path, options) {
@@ -26,6 +29,8 @@ function SettingsPanel({ settings, onChange, onClose, stats }) {
     <button className="popover-scrim" aria-label="Закрыть настройки" onClick={onClose} />
     <section className="settings-panel" aria-label="Настройки игры">
       <div className="settings-heading"><div><span className="ui-eyebrow">ПАРАМЕТРЫ</span><strong>Настройки игры</strong></div><button className="close-settings" onClick={onClose} aria-label="Закрыть">×</button></div>
+      <label className="setting-row"><span><strong>Тип домов</strong><small>Какие здания попадут в раунды</small></span><select value={settings.houseFilter} onChange={e => onChange({ houseFilter: e.target.value })}><option value="all">Все жилые дома</option><option value="multi">От 2 этажей, без частных</option></select></label>
+      <label className="setting-row"><span><strong>Режим игры</strong><small>Что нужно угадать</small></span><select value={settings.gameMode} onChange={e => onChange({ gameMode: e.target.value })}><option value="location">Угадать местоположение</option><option value="series">Угадать серию дома</option></select></label>
       <label className="setting-row setting-toggle"><span><strong>Автопереход</strong><small>Следующий дом загрузится сам</small></span><input type="checkbox" checked={settings.autoAdvance} onChange={e => onChange({ autoAdvance: e.target.checked })} /></label>
       <label className="setting-row"><span><strong>Задержка после ответа</strong><small>Время показа результата</small></span><select value={settings.delaySeconds} onChange={e => onChange({ delaySeconds: Number(e.target.value) })}><option value="3">3 секунды</option><option value="5">5 секунд</option><option value="8">8 секунд</option><option value="10">10 секунд</option></select></label>
       <label className="setting-row"><span><strong>Оформление</strong><small>Тема интерфейса</small></span><select value={settings.theme} onChange={e => onChange({ theme: e.target.value })}><option value="dark">Тёмная</option><option value="light">Светлая</option></select></label>
@@ -33,7 +38,7 @@ function SettingsPanel({ settings, onChange, onClose, stats }) {
       <label className="setting-row setting-toggle"><span><strong>Фоновая музыка</strong><small>Оригинальный спокойный ambient-луп</small></span><input type="checkbox" checked={settings.musicEnabled} onChange={e => onChange({ musicEnabled: e.target.checked })} /></label>
       <label className="setting-row volume-setting"><span><strong>Громкость музыки</strong><small>{settings.musicVolume}%</small></span><input type="range" min="0" max="100" step="1" value={settings.musicVolume} onChange={e => onChange({ musicVolume: Number(e.target.value) })} /></label>
       <label className="setting-row"><span><strong>Стиль карты</strong><small>Подписи городов и дорог</small></span><select value={settings.mapStyle} onChange={e => onChange({ mapStyle: e.target.value })}><option value="liberty">Liberty · подробная</option><option value="bright">Bright · светлая</option><option value="positron">Positron · минимальная</option><option value="dark">Dark · тёмная</option></select></label>
-      <div className="settings-dataset"><strong>Рандомизатор городов Domofoto · {stats.stream?.scanning ? 'выбирает следующий город и дом' : (stats.stream?.ready ?? 0) > 0 ? 'раунды готовы' : 'ищет населённый пункт'}</strong><span>В каталоге РФ и СНГ: {stats.stream?.cityCount?.toLocaleString('ru-RU') ?? '…'} населённых пунктов · до конца случайного цикла: {stats.stream?.citiesRemainingThisCycle?.toLocaleString('ru-RU') ?? '…'} · готово раундов: {stats.stream?.ready ?? 0}. Последний выбранный город: {stats.stream?.lastCity || '—'}. Сначала случайно выбирается город, затем случайная запись жилого дома с фото из его списка; переключатель фото показывает остальные снимки этого же дома.</span></div>
+      <div className="settings-dataset"><strong>Рандомизатор городов Domofoto · {stats.stream?.scanning ? 'выбирает следующий город и дом' : (stats.stream?.ready ?? 0) > 0 ? 'раунды готовы' : 'ищет населённый пункт'}</strong><span>В каталоге РФ и СНГ: {stats.stream?.cityCount?.toLocaleString('ru-RU') ?? '…'} населённых пунктов · до конца случайного цикла: {stats.stream?.citiesRemainingThisCycle?.toLocaleString('ru-RU') ?? '…'} · готово раундов: {stats.stream?.ready ?? 0}. Последний город: {stats.stream?.lastCity || '—'} · доступно обозначений серий: {stats.stream?.seriesCount ?? 0}. Для режима 2+ этажей парсер дополнительно исключает индивидуальные и частные дома.</span></div>
     </section>
   </>;
 }
@@ -62,6 +67,16 @@ function ResultModal({ result, photo, settings, onNext }) {
     return () => window.clearInterval(timer);
   }, [shouldAutoAdvance, transitionSeconds, advancing, advance]);
   const distance = Number(result.distanceKm || 0).toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+  if (result.mode === 'series') return <div className="result-overlay" role="dialog" aria-modal="true" aria-labelledby="result-title">
+    <section className="result-card series-result-card">
+      <div className="result-heading"><div><span className="ui-eyebrow">СЕРИЯ ДОМА</span><h2 id="result-title">{result.correct ? 'Точно в цель!' : 'Правильный ответ'}</h2></div><div className="round-score"><strong>{Number(result.score || 0).toLocaleString('ru-RU')}</strong><span>ОЧКОВ / 5 000</span></div></div>
+      <div className={`series-answer-banner ${result.correct ? 'is-correct' : 'is-incorrect'}`}><span>{result.correct ? 'ТЫ УГАДАЛ СЕРИЮ' : 'ЭТО БЫЛА СЕРИЯ'}</span><strong>{result.series || 'Серия не указана'}</strong></div>
+      <div className="series-learning-note"><strong>Что означает серия?</strong><p>Это обозначение типового проекта здания. Оно описывает конструкцию и планировку, а не адрес. У домов одной серии могут отличаться отделка и отдельные детали фасада.</p><p>Для следующего раза сравнивай ритм окон, форму балконов, число подъездов и этажность.</p></div>
+      <div className="result-details"><div className="result-address"><span>МЕСТО</span><strong>{result.locationText || result.city || 'Адрес не указан'}</strong></div><div className="building-facts">{result.floors && <span>{result.floors} этажей</span>}{result.construction && <span>{result.construction}</span>}</div><div className="photo-facts"><span>Фото: {photo?.author || 'автор не указан'}</span>{photo?.license && <span>{photo.license}</span>}</div><div className="result-links"><a href={result.seriesUrl || result.sourceUrl || 'https://domophoto.ru/'} target="_blank" rel="noreferrer">Изучить серию на Domofoto ↗</a>{photo?.pageUrl && <a href={photo.pageUrl} target="_blank" rel="noreferrer">Страница фотографии ↗</a>}</div></div>
+      <button className="next-round-button" onClick={advance} disabled={advancing}>{advancing ? 'Загружаем…' : 'Следующий раунд'} <span>→</span></button>
+      {shouldAutoAdvance && !advancing && <div className="countdown-note">Автопереход через {remaining} сек. · можно перейти сразу</div>}
+    </section>
+  </div>;
   return <div className="result-overlay" role="dialog" aria-modal="true" aria-labelledby="result-title">
     <section className="result-card">
       <div className="result-heading"><div><span className="ui-eyebrow">РАУНД ЗАВЕРШЁН</span><h2 id="result-title">Вот где был этот дом</h2></div><div className="round-score"><strong>{Number(result.score || 0).toLocaleString('ru-RU')}</strong><span>ОЧКОВ / 5 000</span></div></div>
@@ -92,6 +107,7 @@ export default function App() {
   const [totalScore, setTotalScore] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [seriesSubmitting, setSeriesSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [settings, setSettings] = useState(readSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -110,28 +126,35 @@ export default function App() {
     const timer = window.setInterval(refreshStreamStats, 3000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
-  const updateSettings = patch => {
-    setSettings(current => ({ ...current, ...patch }));
-    if (patch.musicVolume !== undefined && audioRef.current) audioRef.current.volume = patch.musicVolume / 100;
-    if (patch.musicEnabled !== undefined && audioRef.current) {
-      if (patch.musicEnabled) {
-        audioRef.current.volume = settings.musicVolume / 100;
-        audioRef.current.play().catch(() => setError('Браузер заблокировал звук. Нажми на кнопку музыки ещё раз.'));
-      } else audioRef.current.pause();
-    }
-  };
-  const toggleMusic = () => updateSettings({ musicEnabled: !settings.musicEnabled });
-
-  const loadRound = useCallback(async () => {
+  const loadRound = useCallback(async (config = settings) => {
     setLoading(true); setError(''); setResult(null); setGuess(null);
     try {
-      const nextRound = await api('/api/round');
+      const query = new URLSearchParams({ houseFilter: config.houseFilter || 'all', gameMode: config.gameMode || 'location' });
+      const nextRound = await api(`/api/round?${query}`);
       setRound(nextRound); setPhotoIndex(0);
       api('/api/stats').then(setStats).catch(() => undefined);
       return true;
     } catch (loadError) { setError(loadError.message); return false; }
     finally { setLoading(false); }
-  }, []);
+  }, [settings.houseFilter, settings.gameMode]);
+  const updateSettings = patch => {
+    const nextSettings = { ...settings, ...patch };
+    setSettings(nextSettings);
+    if (patch.musicVolume !== undefined && audioRef.current) audioRef.current.volume = patch.musicVolume / 100;
+    if (patch.musicEnabled !== undefined && audioRef.current) {
+      if (patch.musicEnabled) {
+        audioRef.current.volume = nextSettings.musicVolume / 100;
+        audioRef.current.play().catch(() => setError('Браузер заблокировал звук. Нажми на кнопку музыки ещё раз.'));
+      } else audioRef.current.pause();
+    }
+    if ((patch.houseFilter !== undefined || patch.gameMode !== undefined) && round) {
+      setRoundNumber(1); setTotalScore(0);
+      loadRound(nextSettings);
+    }
+  };
+  const toggleMusic = () => updateSettings({ musicEnabled: !settings.musicEnabled });
+
+
   const initialRoundRequested = useRef(false);
   useEffect(() => { if (!initialRoundRequested.current) { initialRoundRequested.current = true; loadRound(); } }, [loadRound]);
   const currentPhoto = useMemo(() => round?.photos?.[photoIndex] || round?.photos?.[0], [round, photoIndex]);
@@ -145,6 +168,16 @@ export default function App() {
     } catch (submitError) { setError(submitError.message); }
     finally { setSubmitting(false); }
   };
+  const submitSeriesGuess = async series => {
+    if (!round || result || seriesSubmitting) return;
+    setSeriesSubmitting(true); setError('');
+    try {
+      const data = await api('/api/series-guess', { method: 'POST', body: JSON.stringify({ roundId: round.id, series }) });
+      setResult(data); setTotalScore(score => score + data.score);
+    } catch (submitError) { setError(submitError.message); }
+    finally { setSeriesSubmitting(false); }
+  };
+
   const nextRound = useCallback(async () => {
     if (loading) return;
     const loaded = await loadRound();
@@ -165,7 +198,8 @@ export default function App() {
       <button className={`settings-button ${settingsOpen ? 'active' : ''}`} onClick={() => setSettingsOpen(open => !open)} aria-label="Настройки" aria-expanded={settingsOpen}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8Z"/><path d="m19.4 13.5 1.1.9-1.6 2.8-1.4-.5a7.8 7.8 0 0 1-1.7 1l-.2 1.5h-3.2l-.3-1.5a7.8 7.8 0 0 1-1.7-1l-1.4.5-1.6-2.8 1.1-.9a7.7 7.7 0 0 1 0-2l-1.1-.9 1.6-2.8 1.4.5a7.8 7.8 0 0 1 1.7-1l.3-1.5h3.2l.2 1.5a7.8 7.8 0 0 1 1.7 1l1.4-.5 1.6 2.8-1.1.9a7.7 7.7 0 0 1 0 2Z"/></svg></button>
       </div>
     </header>
-    {round && <Suspense fallback={null}><MapPanel key={round.id} roundId={round.id} guess={guess} onPlace={setGuess} result={result} onSubmit={submitGuess} submitting={submitting} mapStyle={settings.mapStyle} /></Suspense>}
+    {round && round.gameMode === 'series' && <Suspense fallback={null}><SeriesQuizPanel key={round.id} options={round.seriesOptions} onGuess={submitSeriesGuess} disabled={seriesSubmitting || Boolean(result)} /></Suspense>}
+    {round && round.gameMode !== 'series' && <Suspense fallback={null}><MapPanel key={round.id} roundId={round.id} guess={guess} onPlace={setGuess} result={result} onSubmit={submitGuess} submitting={submitting} mapStyle={settings.mapStyle} /></Suspense>}
     {settingsOpen && <SettingsPanel settings={settings} onChange={updateSettings} onClose={() => setSettingsOpen(false)} stats={stats} />}
     {result && <ResultModal result={result} photo={currentPhoto} settings={settings} onNext={nextRound} />}
     {error && <div className="error-toast" role="alert"><span>!</span>{error}<button type="button" onClick={() => setError('')} aria-label="Закрыть">×</button></div>}

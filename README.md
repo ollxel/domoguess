@@ -71,6 +71,20 @@ The city catalogue is shuffled as a cycle: a locality is not selected again unti
 
 The game supports multiple eligible photographs per building. Use the photo controls at the bottom of the viewer to inspect the other images of the same building.
 
+## Game modes
+
+### Building selection
+
+- **All residential houses** includes every residential building type available in the selected locality, including private and low-rise homes when Domofoto identifies them as residential.
+- **Two or more storeys, excluding private houses** accepts residential buildings with at least two floors and rejects individual homes, cottages, detached private houses, and similar records. This filter is applied by the server before a round enters the queue.
+
+### What to guess
+
+- **Location mode** is the standard map round: inspect the photograph, place a pin, and score based on the distance to the building.
+- **Building-series mode** shows four series/project codes. Choose the code that matches the photographed building. The correct answer stays on the server until you submit. After the answer, the result explains what a building series means and links to the Domofoto project/building page. No prior knowledge is required; compare the floor count, window rhythm, balconies, entrances, and facade layout.
+
+The building filter and game mode can be combined. For example, choose multi-storey houses and then play either location rounds or series rounds.
+
 ## Settings and controls
 
 - Zoom and pan the building photograph to inspect architectural details.
