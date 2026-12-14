@@ -9,6 +9,22 @@ const app = express();
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 app.disable('x-powered-by');
 app.use(express.json({ limit: '32kb' }));
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  const allowedOrigins = new Set([
+    'http://localhost', 'https://localhost',
+    'http://127.0.0.1', 'https://127.0.0.1',
+    'capacitor://localhost'
+  ]);
+  if (origin && allowedOrigins.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
 const MAP_STYLE_NAMES = new Set(['liberty', 'bright', 'positron', 'dark']);
 const MAP_CACHE_TTL_MS = 6 * 60 * 60 * 1000;

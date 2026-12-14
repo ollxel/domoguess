@@ -101,6 +101,46 @@ An internet connection is required to retrieve Domofoto pages and photographs an
 
 The scraper makes requests at a controlled pace and keeps a rolling queue of upcoming rounds. The local cache is a performance and deduplication aid, not a fixed-size game catalogue or an API quota.
 
+## Android app (APK)
+
+The Android build is a native Capacitor application. It contains the same React UI plus an embedded Node.js runtime that starts the existing Express API and live Domofoto scraper on the device loopback interface. The APK does not depend on a Vercel deployment or an externally hosted game server. Internet access is still required for Domofoto photos/pages and OpenFreeMap tiles.
+
+The Android runtime stores its live building cache and scraper state in the app's private data directory. Uninstalling the app removes this local cache. The current APK is a universal sideload build for `armeabi-v7a`, `arm64-v8a`, and `x86_64`, and supports Android 7.0 (API 24) and later. It is signed with the standard Android debug signing key for direct installation; it is not a Google Play upload/AAB release.
+
+### Build the APK locally
+
+Requirements:
+
+- Node.js 24 LTS or later and npm
+- JDK 21
+- Android SDK Platform 36 and Build Tools 36.0.0
+- Android NDK 27.2.12479018 and CMake 3.22.1
+
+Install the Android components with Android Studio's SDK Manager, then from the repository root run:
+
+```bash
+npm ci
+npm test
+npm run android:build
+```
+
+The APK is written to:
+
+```text
+android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+On Windows, the same `npm run android:build` command uses `gradlew.bat` automatically. The Android Gradle project can be opened in Android Studio with:
+
+```bash
+npm run android:prepare
+npm run android:open
+```
+
+### Download the Android APK
+
+The latest APK is attached to the [DomoGuess GitHub Releases](https://github.com/ollxel/domoguess/releases). Download `DomoGuess-*-android-universal.apk`, copy it to the phone, open it, and approve installation from that source when Android asks. The APK is built and attached automatically by GitHub Actions whenever a `v*` version tag is pushed.
+
 ## Building the desktop app from source
 
 These instructions are for developers or contributors. Players should use the installers above instead.

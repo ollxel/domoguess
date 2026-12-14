@@ -1,4 +1,4 @@
-name: Desktop release
+name: Desktop and Android release
 
 on:
   push:
@@ -52,10 +52,53 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  android:
+    name: Build signed Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Install dependencies
+        run: npm ci
+      - name: Run tests
+        run: npm test
+      - name: Build Android web assets and embed Node backend
+        env:
+          VITE_API_BASE_URL: http://127.0.0.1:4179
+        run: npm run android:prepare
+      - name: Build Android APK
+        run: cd android && ./gradlew --no-daemon assembleDebug
+      - name: Verify APK signature and package
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -E "package:|application-label:|sdkVersion:|targetSdkVersion:"
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DomoGuess-Android
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     steps:
       - name: Download installers from all platforms
@@ -64,6 +107,8 @@ jobs:
           pattern: DomoGuess-*
           path: release
           merge-multiple: true
+      - name: Name Android APK consistently
+        run: mv release/app-debug.apk release/DomoGuess-${GITHUB_REF_NAME#v}-android-universal.apk
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
@@ -72,3 +117,4 @@ jobs:
             release/*.dmg
             release/*.exe
             release/*.AppImage
+            release/*.apk

@@ -1,0 +1,12 @@
+{
+  "appId": "com.domoguess.game",
+  "appName": "DomoGuess",
+  "webDir": "client/dist",
+  "androidScheme": "http",
+  "plugins": {
+    "Nodejs": {
+      "nodeDir": "nodejs",
+      "startMode": "auto"
+    }
+  }
+}

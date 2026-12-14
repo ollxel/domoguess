@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Map as MapLibreMap, Marker, NavigationControl, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { apiUrl } from '../lib/api.js';
 
 setWorkerUrl(workerUrl);
-const RESULT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const RESULT_STYLE = apiUrl('/api/map/style/liberty');
 
 export default function ResultMiniMap({ guess, actual }) {
   const containerRef = useRef(null);

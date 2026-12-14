@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PhotoViewer from './components/PhotoViewer.jsx';
+import { apiFetch } from './lib/api.js';
 const MapPanel = lazy(() => import('./components/MapPanel.jsx'));
 const ResultMiniMap = lazy(() => import('./components/ResultMiniMap.jsx'));
 const SeriesQuizPanel = lazy(() => import('./components/SeriesQuizPanel.jsx'));
@@ -18,7 +19,7 @@ function readSettings() {
   } catch { return DEFAULT_SETTINGS; }
 }
 async function api(path, options) {
-  const response = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const response = await apiFetch(path, options);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;

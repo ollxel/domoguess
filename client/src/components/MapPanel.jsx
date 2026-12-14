@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Map as MapLibreMap, Marker, NavigationControl, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { apiUrl } from '../lib/api.js';
 
 setWorkerUrl(workerUrl);
 const MAP_STYLES = {
@@ -17,7 +18,7 @@ const EMPTY_MAP_STYLE = {
 };
 
 async function fetchValidatedMapStyle(styleName) {
-  const url = MAP_STYLES[styleName] || MAP_STYLES.liberty;
+  const url = new URL(apiUrl(MAP_STYLES[styleName] || MAP_STYLES.liberty), window.location.origin).href;
   let lastError;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
@@ -31,9 +32,9 @@ async function fetchValidatedMapStyle(styleName) {
       }
       // MapLibre requires an absolute sprite URL. Resolve our same-origin proxy
       // paths against the page (Vite in development, Express in production).
-      if (typeof style.sprite === 'string') style.sprite = new URL(style.sprite, window.location.origin).href;
+      if (typeof style.sprite === 'string') style.sprite = new URL(style.sprite, url).href;
       if (style.sources.openmaptiles?.url) {
-        style.sources.openmaptiles.url = new URL(style.sources.openmaptiles.url, window.location.origin).href;
+        style.sources.openmaptiles.url = new URL(style.sources.openmaptiles.url, url).href;
       }
       return style;
     } catch (error) {

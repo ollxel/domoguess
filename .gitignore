@@ -4,3 +4,12 @@ client/dist/
 .DS_Store
 *.blockmap
 server/data/*.json
+
+# Generated Android Node runtime bundle (staged into client/dist before APK builds).
+client/dist/nodejs/
+.android-web-dist-tmp/
+android/.gradle/
+android/local.properties
+android/app/build/
+android/build/
+android/captures/
