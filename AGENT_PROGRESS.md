@@ -41,12 +41,14 @@
 - Root cause in app routing: frontend serving was intentionally disabled when `process.env.VERCEL` was set, relying solely on Vercel's `public/**` CDN. Vite generates `public/` during `build:vercel`, and `.gitignore` excludes it, so the running deployment did not expose the generated frontend assets through the expected path. The existing Vercel smoke test checked only API routes and missed this.
 - Vercel's current Express documentation confirms `express.static()` is ignored and `public/**` is the CDN path. Added a guarded Vercel Express `sendFile` fallback for `/`, built assets and SPA paths, explicit `/favicon.ico` → SVG compatibility, safe path traversal checks, and correct API miss fallthrough. Added `functions.index.js.includeFiles = "public/**"` so the Vite output is present in the Function bundle when the fallback is needed.
 - Expanded `scripts/smoke-vercel.mjs` to build-check actual index HTML, parse and fetch the emitted hashed JS/CSS, check both favicon paths, ensure missing assets remain 404, and confirm API misses still return JSON 404. It also asserts the `includeFiles` setting.
-- Local verification after the fix: `npm test` 26/26; `npm run build:vercel` passes (existing MapLibre chunk-size warning only); `npm run smoke:vercel` passes for HTML, emitted JS/CSS, both favicon paths, missing-asset 404, stats, guess validation and API JSON 404; `git diff --check` passes. Build output size is 2.5 MiB. Fix committed as `49adaba` (`fix(vercel): serve built frontend from express function`); live domain verification remains pending deployment.
+- Local verification after the fix: `npm test` 26/26; `npm run build:vercel` passes (existing MapLibre chunk-size warning only); `npm run smoke:vercel` passes for HTML, emitted JS/CSS, both favicon paths, missing-asset 404, stats, guess validation and API JSON 404; `git diff --check` passes. Build output size is 2.5 MiB. Fix commit `18b2549` (`fix(vercel): serve built frontend from express function`) is pushed to `main`.
+- Production verification after commit `18b2549`: `https://domoguess.vercel.app/` returns HTTP 200 HTML; emitted JS/CSS, `/favicon.svg`, `/favicon.ico`, `/audio/ambient-loop.mp3`, `/api/health` and `/api/stats` all return HTTP 200. Root no longer sends the `default-src 'none'` CSP header.
+- Real-browser check on the production URL: DomoGuess React UI rendered, a Domofoto building photo loaded, map rendered, and browser console reported 0 errors.
 
 ## Next Steps
-1. Push commit `49adaba` to `main` so the connected Vercel project builds the frontend fallback.
-2. After that deployment is ready, verify root HTML, emitted JS/CSS, favicon and `/api/stats` over HTTPS.
-3. If the page still fails after those checks pass, inspect the fresh deployment's Function logs and browser console.
+1. Have the user hard-reload `https://domoguess.vercel.app/` and confirm the page loads in their Firefox profile.
+2. If Firefox still reports inline CSP errors from `content.js` while the page works, test a private window or temporarily disable extensions that inject content scripts; the live root itself no longer emits the blocking CSP header.
+3. Continue with gameplay-level verification and monitor Domofoto upstream availability; the web deployment and static delivery are confirmed working.
 
 ## Files Touched
 - `AGENT_PROGRESS.md`
