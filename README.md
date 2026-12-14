@@ -222,13 +222,15 @@ Useful API endpoints:
 - `GET /api/round` — next building round
 - `POST /api/guess` — submit coordinates and calculate the score
 
-Run tests with `npm test` and build the web client with `npm run build`.
+Run tests with `npm test`, build the local/desktop client with `npm run build`, or prepare the Vercel CDN output with `npm run build:vercel`.
 
 ## Project structure
 
 ```text
 domoguess/
 ├── .github/workflows/desktop-release.yml
+├── index.js                 # Vercel Express Function entry point
+├── vercel.json              # Vercel build, Function and SPA routing config
 ├── client/
 │   ├── public/audio/ambient-loop.mp3
 │   └── src/
@@ -240,14 +242,23 @@ domoguess/
 │   ├── index.js             # Express API and map proxy
 │   ├── live-scraper.js      # Domofoto city and building sampler
 │   ├── scoring.js            # Distance and score calculation
-│   └── storage.js            # Local JSON cache
+│   ├── round-token.js        # Encrypted stateless round payloads
+│   └── storage.js            # Local/ephemeral JSON cache
 ├── package.json
 └── README.md
 ```
 
-## Deployment note
+## Deploy the web version to Vercel
 
-The desktop application is self-contained and runs the API locally. The live scraper uses a background process and persistent local storage, so deploying the current server unchanged to a serverless platform such as Vercel is not supported. A separate web deployment architecture will be needed before enabling Vercel. No deployment has been performed as part of this repository setup.
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/ollxel/domoguess)
+
+The repository is configured for a no-environment-variable Vercel deployment. Import `ollxel/domoguess` at [vercel.com/new](https://vercel.com/new) and deploy with the detected settings; the included `vercel.json` supplies the build command, static output directory, SPA fallback, and Function duration. No database, API key, or external server is required for the initial deployment.
+
+The Vercel build places the React/Vite frontend in `public/` for the CDN and exports the Express API as a Node.js Function. Live rounds are requested on demand rather than relying on a permanently running worker. A per-install secret is generated during dependency installation/build, and each round carries an authenticated encrypted token so the answer can be checked even when Vercel routes the guess to another Function instance. Writable cache/state is kept under `/tmp`; it is an optimization, not durable shared storage.
+
+**Serverless trade-offs:** cold starts can make the first round slower; the live catalogue/cache and scraper status are local to each warm Function instance and may reset when Vercel scales down or redeploys. This is intentionally a zero-service setup. A persistent shared catalogue, global statistics, or scheduled prewarming would require a shared database/queue integration. The desktop and Android versions keep their existing persistent local scraper behavior.
+
+After importing the repository, Vercel automatically deploys pushes to the connected production branch and creates previews for other branches/PRs. The only manual step is connecting the repository to your Vercel account.
 
 ## Maps and attribution
 

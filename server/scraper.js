@@ -27,7 +27,7 @@ export async function getHtml(url, referer = `${BASE}/`) {
     lastRequest = Date.now();
     const response = await fetch(url, {
       headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.7', Referer: referer },
-      signal: AbortSignal.timeout(20000), redirect: 'follow'
+      signal: AbortSignal.timeout(process.env.VERCEL ? 8_000 : 20_000), redirect: 'follow'
     });
     if (!response.ok) throw new Error(`Domofoto вернул HTTP ${response.status}: ${url}`);
     const html = await response.text();

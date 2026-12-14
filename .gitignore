@@ -13,3 +13,6 @@ android/local.properties
 android/app/build/
 android/build/
 android/captures/
+public/
+server/round-token-secret.generated.js
+.vercel/

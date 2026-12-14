@@ -19,7 +19,9 @@
     "dist:linux": "npm run build && electron-builder --linux AppImage --publish never",
     "android:prepare": "node scripts/build-android.mjs",
     "android:build": "npm run android:prepare && node scripts/gradle-android.mjs assembleDebug",
-    "android:open": "cap open android"
+    "android:open": "cap open android",
+    "prepare": "node scripts/ensure-round-token-secret.mjs",
+    "build:vercel": "node scripts/build-vercel.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.7.1",
@@ -86,5 +88,8 @@
     "artifactName": "DomoGuess-${version}-${os}-${arch}.${ext}"
   },
   "description": "A GeoGuessr-style residential architecture guessing game powered by live Domofoto photos.",
-  "author": "DomoGuess contributors"
+  "author": "DomoGuess contributors",
+  "engines": {
+    "node": "24.x"
+  }
 }

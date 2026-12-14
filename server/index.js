@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getBuildings } from './storage.js';
 import { liveDomofotoStream } from './live-scraper.js';
 import { haversineKm, scoreForDistance } from './scoring.js';
+import { createRoundToken, readRoundToken } from './round-token.js';
 
 const app = express();
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -134,7 +135,7 @@ app.get('/api/round', async (req, res) => {
       author: photo.author, authorUrl: photo.authorUrl, license: photo.license
     }));
     if (!photos.length) return res.status(503).json({ error: 'У найденного здания нет доступной фотографии.' });
-    const response = { id: String(building.id), gameMode, houseFilter, photos };
+    const response = { id: createRoundToken(building), gameMode, houseFilter, photos };
     if (gameMode === 'series') response.seriesOptions = liveDomofotoStream.makeSeriesOptions(building.series);
     // The series answer and all location metadata remain server-side until submit.
     res.set('Cache-Control', 'no-store').json(response);
@@ -149,8 +150,8 @@ app.post('/api/series-guess', (req, res) => {
   if (!roundId || !selectedSeries || selectedSeries.length > 64) {
     return res.status(400).json({ error: 'Нужны roundId и обозначение серии.' });
   }
-  const building = playableBuildings().find((item) => String(item.id) === String(roundId));
-  if (!building) return res.status(404).json({ error: 'Раунд не найден. Запросите следующий раунд.' });
+  const building = readRoundToken(roundId);
+  if (!building) return res.status(410).json({ error: 'Раунд истёк или повреждён. Запросите следующий раунд.' });
   if (!building.series) return res.status(422).json({ error: 'У этого здания не указана серия. Запросите следующий раунд.' });
   const correct = selectedSeries.localeCompare(building.series, 'ru', { sensitivity: 'base' }) === 0;
   res.json({
@@ -167,8 +168,8 @@ app.post('/api/guess', (req, res) => {
   if (!roundId || !Number.isFinite(guessLat) || !Number.isFinite(guessLon) || Math.abs(guessLat) > 90 || Math.abs(guessLon) > 180) {
     return res.status(400).json({ error: 'Нужны roundId и координаты lat/lon в допустимых диапазонах.' });
   }
-  const building = playableBuildings().find((item) => String(item.id) === String(roundId));
-  if (!building) return res.status(404).json({ error: 'Раунд не найден. Запросите следующий раунд.' });
+  const building = readRoundToken(roundId);
+  if (!building) return res.status(410).json({ error: 'Раунд истёк или повреждён. Запросите следующий раунд.' });
   const distance = haversineKm({ lat: guessLat, lon: guessLon }, building.coordinates);
   res.json({
     distanceKm: Number(distance.toFixed(2)), score: scoreForDistance(distance), guess: { lat: guessLat, lon: guessLon }, actual: building.coordinates,
@@ -177,13 +178,15 @@ app.post('/api/guess', (req, res) => {
   });
 });
 
-if (process.env.NODE_ENV === 'production') {
+if (process.env.NODE_ENV === 'production' && !process.env.VERCEL) {
   const dist = path.join(root, 'client', 'dist');
   app.use(express.static(dist, { maxAge: '1h' }));
   app.get('/{*path}', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 }
 app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 app.use((error, _req, res, _next) => { console.error(error); res.status(500).json({ error: error.message || 'Internal server error.' }); });
+export { app };
+
 export function startServer({ port = Number(process.env.PORT || 4179), host = '127.0.0.1' } = {}) {
   return new Promise((resolve, reject) => {
     const server = app.listen(port, host, () => {

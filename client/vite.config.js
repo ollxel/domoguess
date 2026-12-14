@@ -7,5 +7,5 @@ export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
   plugins: [react(), tailwindcss()],
   server: { port: 5173, strictPort: true, proxy: { '/api': 'http://127.0.0.1:4179' } },
-  build: { outDir: 'dist', emptyOutDir: true }
+  build: { outDir: process.env.DOMOGUESS_VERCEL_WEB === '1' ? fileURLToPath(new URL('../public/', import.meta.url)) : 'dist', emptyOutDir: true }
 });

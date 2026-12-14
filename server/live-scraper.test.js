@@ -156,6 +156,17 @@ test('series mode accepts actual series codes and rejects catalogue group labels
   assert.equal(isGuessableSeries(''), false);
 });
 
+test('a cold serverless instance can build series choices without a warmed cache', () => {
+  const temporary = temporaryState();
+  try {
+    const stream = new LiveDomofotoStream({ stateFile: temporary.file, cachedBuildings: () => [] });
+    const options = stream.makeSeriesOptions('135Б');
+    assert.equal(options.length, 4);
+    assert.equal(new Set(options).size, 4);
+    assert.ok(options.includes('135Б'));
+  } finally { temporary.cleanup(); }
+});
+
 test('series answers contain four unique options including the correct series', () => {
   const temporary = temporaryState();
   try {

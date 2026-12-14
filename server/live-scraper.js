@@ -7,13 +7,19 @@ import { getBuildings, upsertBuilding } from './storage.js';
 
 const BASE = 'https://domophoto.ru';
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const LIVE_STATE_FILE = path.join(process.env.DOMOGUESS_DATA_DIR || path.join(here, 'data'), 'live-stream-state.json');
-const PREFETCH_TARGET = 8;
-const WAIT_FOR_ROUND_MS = 90_000;
+export const LIVE_STATE_FILE = path.join(process.env.DOMOGUESS_DATA_DIR || (process.env.VERCEL ? path.join('/tmp', 'domoguess') : path.join(here, 'data')), 'live-stream-state.json');
+const PREFETCH_TARGET = process.env.VERCEL ? 1 : 8;
+const WAIT_FOR_ROUND_MS = process.env.VERCEL ? 55_000 : 90_000;
+const VERCEL_ROUND_BUDGET_MS = 42_000;
 const CATALOGUE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CITY_DRAWS = 28;
 const MAX_RECENT_BUILDINGS = 4_000;
 const HOUSE_FILTERS = ['all', 'multi'];
+const FALLBACK_SERIES_POOL = [
+  '1-464Д', '1-447С', '1-335', '1-515/9', 'II-29', 'II-49', 'II-68',
+  'П-44', 'П-3', 'П-46', 'П-55', 'П-30', 'И-209А', 'ЭЖИП', '1-511',
+  '1-510', '1-528КП', '1-507', '1-528', '1-464А'
+];
 const PRIVATE_HOUSE = /индивидуальн|частн(?:ый|ого|ому|ом)?\s+(?:жил(?:ой|ого|ому)\s+)?дом|одноквартирн|коттедж|ижс|садов(?:ый|ого)\s+дом|дачн(?:ый|ого)\s+дом|single[- ]family/i;
 const GENERIC_SERIES_LABEL = /этажн|квартирн|проект|типовые|деревянн|кирпичн|жилых|индивидуальн|домов|строительств|панельн|общежити|серии и проекты|каталог/i;
 const MAX_PHOTOS_PER_BUILDING = 24;
@@ -308,9 +314,11 @@ export class LiveDomofotoStream {
     this.waiters = [];
     this.workerRunning = false;
     this.started = false;
+    this.roundDeadlineAt = Infinity;
     this.lastProgressAt = null;
     this.lastCity = this.state.lastCity || null;
     this.seriesPool = new Set([
+      ...FALLBACK_SERIES_POOL,
       ...this.state.seriesPool,
       ...[...this.records.values()].map((building) => clean(building.series)).filter(isGuessableSeries)
     ]);
@@ -338,6 +346,18 @@ export class LiveDomofotoStream {
     }
   }
 
+  rejectWaiters(error) {
+    const waiters = this.waiters.splice(0);
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+  }
+
+  withinRequestBudget() {
+    return !process.env.VERCEL || Date.now() < this.roundDeadlineAt;
+  }
+
   ensureWorker() {
     if (this.workerRunning) return;
     this.workerRunning = true;
@@ -348,7 +368,9 @@ export class LiveDomofotoStream {
     }).finally(() => {
       this.workerRunning = false;
       const pendingQueue = this.readyBuildingIdsByMode[this.activeModeKey] || [];
-      if (this.started && pendingQueue.length < this.prefetchTarget) {
+      // In serverless mode a worker is only allowed to serve the active request.
+      // Do not schedule another invocation after the response/queue hand-off.
+      if (!process.env.VERCEL && this.started && pendingQueue.length < this.prefetchTarget) {
         setTimeout(() => this.ensureWorker(), this.state.lastError ? RETRY_DELAY_MS : 0);
       }
     });
@@ -369,6 +391,7 @@ export class LiveDomofotoStream {
     this.start();
     const normalizedFilter = HOUSE_FILTERS.includes(houseFilter) ? houseFilter : 'all';
     this.activeModeKey = `${normalizedFilter}${requireSeries ? ':series' : ''}`;
+    this.roundDeadlineAt = process.env.VERCEL ? Date.now() + VERCEL_ROUND_BUDGET_MS : Infinity;
     for (;;) {
       const queue = this.readyBuildingIdsByMode[this.activeModeKey];
       if (queue.length) {
@@ -376,7 +399,9 @@ export class LiveDomofotoStream {
         const building = this.records.get(id);
         if (!building || !isHouseEligible(building, normalizedFilter) || (requireSeries && !isGuessableSeries(building.series))) { this.persist(); continue; }
         this.persist();
-        this.ensureWorker();
+        // Vercel Functions should finish their work with the response. A background
+        // prefetch can keep an invocation alive after the client has received its round.
+        if (!process.env.VERCEL) this.ensureWorker();
         return building;
       }
       this.ensureWorker();
@@ -445,13 +470,14 @@ export class LiveDomofotoStream {
     // Uniform rejection sampling: choose a record index from the full city list,
     // then reject entries without a photo or with a non-residential purpose.
     // Conditional on being playable, every listed building has the same chance.
-    for (let attempt = 0; attempt < MAX_CITY_DRAWS; attempt += 1) {
+    for (let attempt = 0; attempt < MAX_CITY_DRAWS && this.withinRequestBudget(); attempt += 1) {
       const recordIndex = randomInt(totalRecords, this.random);
       if (sampledIndices.has(recordIndex)) continue;
       sampledIndices.add(recordIndex);
       const offset = Math.floor(recordIndex / 30) * 30;
       let pageHtml = pageCache.get(offset);
       if (!pageHtml) {
+        if (!this.withinRequestBudget()) break;
         pageHtml = await this.fetchHtml(`${listUrl}&st=${offset}`, `${BASE}/cities/${city.id}/`);
         pageCache.set(offset, pageHtml);
         this.state.listingPagesFetched += 1;
@@ -460,9 +486,10 @@ export class LiveDomofotoStream {
       rows.forEach((item) => this.registerSeries(item.series));
       const row = rows[recordIndex - offset];
       if (!row || !row.hasPhoto || !isHouseEligible(row, houseFilter)) continue;
-      if (requireSeries && !isGuessableSeries(row.series)) continue;
+      if (requireSeries && row.series && !isGuessableSeries(row.series)) continue;
       if (this.recentBuildingSet.has(String(row.id))) continue;
 
+      if (!this.withinRequestBudget()) break;
       const buildingHtml = await this.fetchHtml(row.url, `${BASE}/list.php?cid=${city.id}`);
       const parsed = parseLiveBuilding({ ...row, city }, buildingHtml);
       if (!parsed.ok || !isHouseEligible(parsed.building || row, houseFilter) || (requireSeries && !isGuessableSeries(parsed.building?.series))) {
@@ -500,7 +527,7 @@ export class LiveDomofotoStream {
         let building = null;
         // Select a locality uniformly from the shuffled city bag. If the selected
         // locality has no playable residential records, move on to another locality.
-        for (let cityAttempt = 0; cityAttempt < Math.min(24, Math.max(1, this.state.cities.length)); cityAttempt += 1) {
+        for (let cityAttempt = 0; cityAttempt < Math.min(24, Math.max(1, this.state.cities.length)) && this.withinRequestBudget(); cityAttempt += 1) {
           const city = this.nextCity();
           if (!city) break;
           building = await this.pickRandomResidentialBuilding(city, { houseFilter, requireSeries });
@@ -512,6 +539,10 @@ export class LiveDomofotoStream {
         if (!building) {
           this.state.lastError = 'В выбранных населённых пунктах пока не найден жилой дом с фотографией.';
           this.persist();
+          if (process.env.VERCEL) {
+            this.rejectWaiters(new Error(`${this.state.lastError} Попробуйте запросить раунд ещё раз.`));
+            return;
+          }
           await sleep(RETRY_DELAY_MS);
           continue;
         }
@@ -529,6 +560,10 @@ export class LiveDomofotoStream {
         this.state.lastError = error.message;
         this.persist();
         console.warn('[Domofoto city sampler]', error.message);
+        if (process.env.VERCEL) {
+          this.rejectWaiters(error);
+          return;
+        }
         await sleep(RETRY_DELAY_MS);
       }
     }
