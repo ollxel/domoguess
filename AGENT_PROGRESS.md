@@ -15,6 +15,7 @@
 - `scripts/smoke-vercel.mjs` and `npm run smoke:vercel` validate the root Express entry's stats, guess-validation and API-404 routes without touching the live scraper.
 - Release CI has a required Vercel job: Node 24, `npm ci`, tests, `build:vercel`, CDN asset checks and Express smoke. Desktop/Android jobs also use Node 24 to match `engines.node`.
 - Clean install and local checks passed: `npm ci --no-audit`; `npm test` 26/26; `npm run build:vercel`; `npm run smoke:vercel`; YAML parse; static `index.html`, favicon and ambient-audio checks; `npm run android:prepare`; `git diff --check`.
+- `@vercel/nft print index.js` traced 1,234 files / 15.13 MiB locally, including ignored Android staging output; this is below Vercel's documented 250 MiB standard Function bundle limit.
 - GitHub Actions run `49258301617` completed successfully: Linux AppImage, Windows EXE, macOS arm64/x64 DMGs, Android APK and Vercel web verification. APK signature and package metadata were verified.
 - Release `https://github.com/ollxel/domoguess/releases/tag/v1.1.4` is published (not draft) with five assets:
   - `DomoGuess-1.1.4-android-universal.apk` (380,509,041 bytes)
