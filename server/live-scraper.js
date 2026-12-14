@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { load } from 'cheerio';
 import { clean, getCoordinates, getFields, getHtml } from './scraper.js';
 import { getBuildings, upsertBuilding } from './storage.js';
+import { matchesGameConfig, normalizeGameConfig } from './game-config.js';
 
 const BASE = 'https://domophoto.ru';
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -90,6 +91,10 @@ function writeState(state, filePath = LIVE_STATE_FILE) {
   fs.renameSync(temporary, filePath);
 }
 
+export function classifyPhotoKind(value = '') {
+  return /планировк|план\s+(?:этажа|квартир|дома)|черт[её]ж|поэтажн|схема\s+(?:этажа|дома)/i.test(String(value)) ? 'plan' : 'exterior';
+}
+
 function fullSizePhotoUrl(thumbnailPath) {
   if (!thumbnailPath || !/^\/photo\//.test(thumbnailPath)) return null;
   const fullPath = thumbnailPath.replace(/_s(?=\.(?:jpe?g|png|webp)$)/i, '');
@@ -139,6 +144,7 @@ export function parseCityBuildingRows(html) {
     const photoAnchor = tr.find('td.d a[href^="/photo/"]').first();
     const thumbnailPath = photoAnchor.find('img.f').attr('src') || photoAnchor.find('img').attr('src');
     const photoId = (photoAnchor.attr('href') || '').match(/\/photo\/(\d+)/)?.[1];
+    const photoKind = classifyPhotoKind(`${photoAnchor.attr('title') || ''} ${photoAnchor.find('img').attr('alt') || ''}`);
     const series = clean(tr.find('td.cs').eq(0).text()) || null;
     const floors = clean(tr.find('td.cs').eq(1).text()) || null;
     const purpose = clean(tr.find('td.ds').last().text()) || null;
@@ -230,6 +236,8 @@ export function parseBuildingPhotos($, buildingId, buildingUrl, footerHtml = '')
 
     const meta = description.find('p.sm').first();
     const metaText = clean(meta.text());
+    const photoText = clean(`${description.text()} ${anchor.attr('title') || ''} ${anchor.find('img').attr('alt') || ''}`);
+    const kind = classifyPhotoKind(photoText);
     const license = getLicense(metaText, fallbackLicense);
     if (!license || RESTRICTED_LICENSE.test(metaText) || !OPEN_LICENSE.test(license)) return;
 
@@ -240,7 +248,7 @@ export function parseBuildingPhotos($, buildingId, buildingUrl, footerHtml = '')
       pageUrl: new URL(anchor.attr('href'), BASE).href,
       author,
       authorUrl: authorAnchor.attr('href') ? new URL(authorAnchor.attr('href'), BASE).href : null,
-      license, playable: true
+      license, kind, playable: true
     });
   });
   return [...found.values()].slice(0, MAX_PHOTOS_PER_BUILDING);
@@ -278,7 +286,7 @@ export function parseLiveBuilding(candidate, html) {
       ? 'CC-BY-SA (лицензия сайта по умолчанию)' : null;
     if (fallbackLicense) photos = [{
       id: String(candidate.photoId), url: candidate.photoUrl, pageUrl: candidate.photoPageUrl,
-      author: 'Автор не указан', authorUrl: null, license: fallbackLicense, playable: true
+      author: 'Автор не указан', authorUrl: null, license: fallbackLicense, kind: candidate.photoKind || 'exterior', playable: true
     }];
   }
   if (!photos.length) return { ok: false, reason: 'У здания нет доступных фотографий с открытой лицензией.' };
@@ -287,7 +295,7 @@ export function parseLiveBuilding(candidate, html) {
     ok: true,
     building: {
       id: buildingId, source: 'domophoto-live', sourceUrl: candidate.url,
-      title, locationText, city, street: fields.street || candidate.address,
+      title, locationText, city, country: candidate.city?.country || null, region: candidate.city?.region || null, street: fields.street || candidate.address,
       series, seriesUrl, floors: fields.floors || candidate.floors || null,
       construction: fields.construction, purpose, coordinates,
       photos, scrapedAt: new Date().toISOString()
@@ -314,6 +322,7 @@ export class LiveDomofotoStream {
     this.waiters = [];
     this.workerRunning = false;
     this.started = false;
+    this.configsByMode = new Map();
     this.roundDeadlineAt = Infinity;
     this.lastProgressAt = null;
     this.lastCity = this.state.lastCity || null;
@@ -387,17 +396,21 @@ export class LiveDomofotoStream {
     });
   }
 
-  async nextRound(houseFilter = 'all', { requireSeries = false } = {}) {
+  async nextRound(houseFilter = 'all', options = {}) {
     this.start();
-    const normalizedFilter = HOUSE_FILTERS.includes(houseFilter) ? houseFilter : 'all';
-    this.activeModeKey = `${normalizedFilter}${requireSeries ? ':series' : ''}`;
+    const config = normalizeGameConfig({ ...options, houseFilter });
+    const normalizedFilter = config.houseFilter;
+    const requireSeries = config.gameMode === 'series';
+    this.activeModeKey = JSON.stringify(config);
+    this.configsByMode.set(this.activeModeKey, config);
+    this.readyBuildingIdsByMode[this.activeModeKey] ||= [];
     this.roundDeadlineAt = process.env.VERCEL ? Date.now() + VERCEL_ROUND_BUDGET_MS : Infinity;
     for (;;) {
       const queue = this.readyBuildingIdsByMode[this.activeModeKey];
       if (queue.length) {
         const id = String(queue.shift());
         const building = this.records.get(id);
-        if (!building || !isHouseEligible(building, normalizedFilter) || (requireSeries && !isGuessableSeries(building.series))) { this.persist(); continue; }
+        if (!building || !isHouseEligible(building, normalizedFilter) || (requireSeries && !isGuessableSeries(building.series)) || !matchesGameConfig(building, { country: building.country, region: building.region }, config)) { this.persist(); continue; }
         this.persist();
         // Vercel Functions should finish their work with the response. A background
         // prefetch can keep an invocation alive after the client has received its round.
@@ -435,7 +448,15 @@ export class LiveDomofotoStream {
     this.persist();
   }
 
-  nextCity() {
+  nextCity(config = null) {
+    if (config && (config.countries.length || config.regions.length)) {
+      const eligible = this.state.cities.filter((city) => (!config.countries.length || config.countries.includes(city.country)) && (!config.regions.length || config.regions.includes(city.region)));
+      if (!eligible.length) return null;
+      const city = eligible[randomInt(eligible.length, this.random)];
+      this.lastCity = `${city.region}, ${city.name}`;
+      this.state.cityDraws += 1;
+      return city;
+    }
     if (!this.state.cityBag.length) {
       this.state.cityBag = shuffle(this.state.cities.map((city) => String(city.id)), this.random);
       this.state.cityTotals = {};
@@ -449,7 +470,7 @@ export class LiveDomofotoStream {
     return city;
   }
 
-  async pickRandomResidentialBuilding(city, { houseFilter = 'all', requireSeries = false } = {}) {
+  async pickRandomResidentialBuilding(city, { houseFilter = 'all', requireSeries = false, config = {} } = {}) {
     const listUrl = `${BASE}/list.php?cid=${encodeURIComponent(city.id)}`;
     let firstHtml = null;
     let totalRecords = Number(this.state.cityTotals[String(city.id)] || 0);
@@ -492,7 +513,7 @@ export class LiveDomofotoStream {
       if (!this.withinRequestBudget()) break;
       const buildingHtml = await this.fetchHtml(row.url, `${BASE}/list.php?cid=${city.id}`);
       const parsed = parseLiveBuilding({ ...row, city }, buildingHtml);
-      if (!parsed.ok || !isHouseEligible(parsed.building || row, houseFilter) || (requireSeries && !isGuessableSeries(parsed.building?.series))) {
+      if (!parsed.ok || !isHouseEligible(parsed.building || row, houseFilter) || (requireSeries && !isGuessableSeries(parsed.building?.series)) || !matchesGameConfig(parsed.building, city, config) || (!config.includePlans && !parsed.building.photos.some((photo) => photo.kind !== 'plan'))) {
         this.state.rejectedBuildings += 1;
         this.state.lastError = parsed.reason || 'Здание не подходит под выбранный фильтр.';
         this.persist();
@@ -517,8 +538,9 @@ export class LiveDomofotoStream {
   }
 
   async pump(modeKey = this.activeModeKey) {
-    const [houseFilter, seriesSuffix] = modeKey.split(':');
-    const requireSeries = seriesSuffix === 'series';
+    const config = this.configsByMode.get(modeKey) || normalizeGameConfig();
+    const { houseFilter } = config;
+    const requireSeries = config.gameMode === 'series';
     const readyQueue = this.readyBuildingIdsByMode[modeKey];
     while (this.started && this.activeModeKey === modeKey && readyQueue.length < this.prefetchTarget) {
       this.state.lastError = null;
@@ -528,9 +550,9 @@ export class LiveDomofotoStream {
         // Select a locality uniformly from the shuffled city bag. If the selected
         // locality has no playable residential records, move on to another locality.
         for (let cityAttempt = 0; cityAttempt < Math.min(24, Math.max(1, this.state.cities.length)) && this.withinRequestBudget(); cityAttempt += 1) {
-          const city = this.nextCity();
+          const city = this.nextCity(config);
           if (!city) break;
-          building = await this.pickRandomResidentialBuilding(city, { houseFilter, requireSeries });
+          building = await this.pickRandomResidentialBuilding(city, { houseFilter, requireSeries, config });
           if (building) {
             this.lastCity = `${city.region}, ${city.name}`;
             break;
@@ -567,6 +589,14 @@ export class LiveDomofotoStream {
         await sleep(RETRY_DELAY_MS);
       }
     }
+  }
+
+
+  catalogueOptions() {
+    const countries = [...new Set(this.state.cities.map((city) => city.country))].sort((a, b) => a.localeCompare(b, 'ru'));
+    const regions = [...new Set(this.state.cities.map((city) => city.region))].sort((a, b) => a.localeCompare(b, 'ru'));
+    const regionCountries = Object.fromEntries([...new Set(regions)].map((region) => [region, this.state.cities.find((city) => city.region === region)?.country || '']));
+    return { countries, regions, regionCountries, series: [...new Set([...FALLBACK_SERIES_POOL, ...this.seriesPool])].sort((a, b) => a.localeCompare(b, 'ru')), cityCount: this.state.cities.length };
   }
 
   status() {

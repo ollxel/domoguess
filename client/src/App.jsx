@@ -5,7 +5,7 @@ const MapPanel = lazy(() => import('./components/MapPanel.jsx'));
 const ResultMiniMap = lazy(() => import('./components/ResultMiniMap.jsx'));
 const SeriesQuizPanel = lazy(() => import('./components/SeriesQuizPanel.jsx'));
 
-const DEFAULT_SETTINGS = { autoAdvance: true, delaySeconds: 5, mapStyle: 'liberty', theme: 'dark', accent: 'amber', musicEnabled: false, musicVolume: 24, houseFilter: 'all', gameMode: 'location' };
+const DEFAULT_SETTINGS = { autoAdvance: true, delaySeconds: 5, mapStyle: 'liberty', theme: 'dark', accent: 'amber', musicEnabled: false, musicVolume: 24, houseFilter: 'all', gameMode: 'location', floors: [], series: [], countries: [], regions: [], includePlans: false };
 function readSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem('domoguess-settings') || '{}');
@@ -15,7 +15,12 @@ function readSettings() {
       musicEnabled: false,
       musicVolume: Math.max(0, Math.min(100, Number(saved.musicVolume ?? 24))),
       houseFilter: ['all', 'multi'].includes(saved.houseFilter) ? saved.houseFilter : 'all',
-      gameMode: ['location', 'series'].includes(saved.gameMode) ? saved.gameMode : 'location' };
+      gameMode: ['location', 'series'].includes(saved.gameMode) ? saved.gameMode : 'location',
+      floors: Array.isArray(saved.floors) ? saved.floors.map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 100) : [],
+      series: Array.isArray(saved.series) ? saved.series.map(String).slice(0, 200) : [],
+      countries: Array.isArray(saved.countries) ? saved.countries.map(String).slice(0, 50) : [],
+      regions: Array.isArray(saved.regions) ? saved.regions.map(String).slice(0, 200) : [],
+      includePlans: saved.includePlans === true };
   } catch { return DEFAULT_SETTINGS; }
 }
 async function api(path, options) {
@@ -25,13 +30,23 @@ async function api(path, options) {
   return data;
 }
 
-function SettingsPanel({ settings, onChange, onClose, stats }) {
+function SettingsPanel({ settings, onChange, onClose, stats, catalogue }) {
+  const availableRegions = catalogue.regions.filter(region => !settings.countries.length || catalogue.regionCountries?.[region] && settings.countries.includes(catalogue.regionCountries[region]));
+  const setMulti = (key, event) => onChange({ [key]: [...event.target.selectedOptions].map(option => option.value) });
   return <>
     <button className="popover-scrim" aria-label="Закрыть настройки" onClick={onClose} />
     <section className="settings-panel" aria-label="Настройки игры">
       <div className="settings-heading"><div><span className="ui-eyebrow">ПАРАМЕТРЫ</span><strong>Настройки игры</strong></div><button className="close-settings" onClick={onClose} aria-label="Закрыть">×</button></div>
       <label className="setting-row"><span><strong>Тип домов</strong><small>Какие здания попадут в раунды</small></span><select value={settings.houseFilter} onChange={e => onChange({ houseFilter: e.target.value })}><option value="all">Все жилые дома</option><option value="multi">От 2 этажей, без частных</option></select></label>
       <label className="setting-row"><span><strong>Режим игры</strong><small>Что нужно угадать</small></span><select value={settings.gameMode} onChange={e => onChange({ gameMode: e.target.value })}><option value="location">Угадать местоположение</option><option value="series">Угадать серию дома</option></select></label>
+      <div className="constructor-block"><div className="constructor-title"><strong>Конструктор раунда</strong><small>Настрой географию и тип зданий. Пустой список означает «без ограничений».</small></div>
+        <label className="constructor-field"><span>Страны</span><select multiple size="4" value={settings.countries} onChange={e => { const countries = [...e.target.selectedOptions].map(o => o.value); onChange({ countries, regions: settings.regions.filter(region => catalogue.regionCountries?.[region] ? countries.includes(catalogue.regionCountries[region]) : true) }); }}>{catalogue.countries.map(country => <option key={country} value={country}>{country}</option>)}</select></label>
+        <label className="constructor-field"><span>Регионы</span><select multiple size="5" value={settings.regions} onChange={e => setMulti('regions', e)}>{availableRegions.map(region => <option key={region} value={region}>{region}</option>)}</select></label>
+        <label className="constructor-field"><span>Серии домов</span><select multiple size="5" value={settings.series} onChange={e => setMulti('series', e)}>{catalogue.series.map(series => <option key={series} value={series}>{series}</option>)}</select></label>
+        <div className="constructor-field"><span>Этажность</span><div className="floor-picker">{Array.from({ length: 30 }, (_, i) => i + 1).map(floor => <label key={floor} title={`${floor} этажей`}><input type="checkbox" checked={settings.floors.includes(floor)} onChange={e => onChange({ floors: e.target.checked ? [...settings.floors, floor].sort((a,b) => a-b) : settings.floors.filter(value => value !== floor) })}/>{floor}</label>)}</div></div>
+        <label className="setting-row setting-toggle"><span><strong>Планировки и чертежи</strong><small>Добавлять фотографии планов этажей</small></span><input type="checkbox" checked={settings.includePlans} onChange={e => onChange({ includePlans: e.target.checked })}/></label>
+        <button type="button" className="constructor-reset" onClick={() => onChange({ floors: [], series: [], countries: [], regions: [], includePlans: false })}>Сбросить фильтры конструктора</button>
+      </div>
       <label className="setting-row setting-toggle"><span><strong>Автопереход</strong><small>Следующий дом загрузится сам</small></span><input type="checkbox" checked={settings.autoAdvance} onChange={e => onChange({ autoAdvance: e.target.checked })} /></label>
       <label className="setting-row"><span><strong>Задержка после ответа</strong><small>Время показа результата</small></span><select value={settings.delaySeconds} onChange={e => onChange({ delaySeconds: Number(e.target.value) })}><option value="3">3 секунды</option><option value="5">5 секунд</option><option value="8">8 секунд</option><option value="10">10 секунд</option></select></label>
       <label className="setting-row"><span><strong>Оформление</strong><small>Тема интерфейса</small></span><select value={settings.theme} onChange={e => onChange({ theme: e.target.value })}><option value="dark">Тёмная</option><option value="light">Светлая</option></select></label>
@@ -104,6 +119,7 @@ export default function App() {
   const [guess, setGuess] = useState(null);
   const [result, setResult] = useState(null);
   const [stats, setStats] = useState({ buildings: 0, photos: 0 });
+  const [catalogue, setCatalogue] = useState({ countries: [], regions: [], series: [], regionCountries: {} });
   const [roundNumber, setRoundNumber] = useState(1);
   const [totalScore, setTotalScore] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -124,20 +140,21 @@ export default function App() {
       } catch { /* A temporary local API hiccup must not interrupt the active round. */ }
     };
     refreshStreamStats();
+    api('/api/catalogue').then(setCatalogue).catch(() => undefined);
     const timer = window.setInterval(refreshStreamStats, 3000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
   const loadRound = useCallback(async (config = settings) => {
     setLoading(true); setError(''); setResult(null); setGuess(null);
     try {
-      const query = new URLSearchParams({ houseFilter: config.houseFilter || 'all', gameMode: config.gameMode || 'location' });
+      const query = new URLSearchParams({ houseFilter: config.houseFilter || 'all', gameMode: config.gameMode || 'location', floors: JSON.stringify(config.floors || []), series: JSON.stringify(config.series || []), countries: JSON.stringify(config.countries || []), regions: JSON.stringify(config.regions || []), includePlans: String(config.includePlans === true) });
       const nextRound = await api(`/api/round?${query}`);
       setRound(nextRound); setPhotoIndex(0);
       api('/api/stats').then(setStats).catch(() => undefined);
       return true;
     } catch (loadError) { setError(loadError.message); return false; }
     finally { setLoading(false); }
-  }, [settings.houseFilter, settings.gameMode]);
+  }, [settings.houseFilter, settings.gameMode, settings.floors, settings.series, settings.countries, settings.regions, settings.includePlans]);
   const updateSettings = patch => {
     const nextSettings = { ...settings, ...patch };
     setSettings(nextSettings);
@@ -148,7 +165,7 @@ export default function App() {
         audioRef.current.play().catch(() => setError('Браузер заблокировал звук. Нажми на кнопку музыки ещё раз.'));
       } else audioRef.current.pause();
     }
-    if ((patch.houseFilter !== undefined || patch.gameMode !== undefined) && round) {
+    if (Object.keys(patch).some(key => ['houseFilter','gameMode','floors','series','countries','regions','includePlans'].includes(key)) && round) {
       setRoundNumber(1); setTotalScore(0);
       loadRound(nextSettings);
     }
@@ -201,7 +218,7 @@ export default function App() {
     </header>
     {round && round.gameMode === 'series' && <Suspense fallback={null}><SeriesQuizPanel key={round.id} options={round.seriesOptions} onGuess={submitSeriesGuess} disabled={seriesSubmitting || Boolean(result)} /></Suspense>}
     {round && round.gameMode !== 'series' && <Suspense fallback={null}><MapPanel key={round.id} roundId={round.id} guess={guess} onPlace={setGuess} result={result} onSubmit={submitGuess} submitting={submitting} mapStyle={settings.mapStyle} /></Suspense>}
-    {settingsOpen && <SettingsPanel settings={settings} onChange={updateSettings} onClose={() => setSettingsOpen(false)} stats={stats} />}
+    {settingsOpen && <SettingsPanel settings={settings} onChange={updateSettings} onClose={() => setSettingsOpen(false)} stats={stats} catalogue={catalogue} />}
     {result && <ResultModal result={result} photo={currentPhoto} settings={settings} onNext={nextRound} />}
     {error && <div className="error-toast" role="alert"><span>!</span>{error}<button type="button" onClick={() => setError('')} aria-label="Закрыть">×</button></div>}
   </div>;

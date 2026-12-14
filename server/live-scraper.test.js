@@ -48,6 +48,7 @@ const buildingFixture = `<h1>Астрахань, 2-я Зеленгинская �
 <tr><td class="pb_photo"><a href="/photo/380072/?vid=367264" class="prw"><img class="f" src="/photo/03/80/07/380072_s.jpg"></a></td><td class="pb_descr"><p class="sm"><b>13 декабря 2026 г.</b><br>Автор: <a href="/author/18710/">Cat2000</a><br>Общественное достояние</p></td></tr>
 <tr><td class="pb_photo"><a href="/photo/362305/?vid=367264" class="prw"><img class="f" src="/photo/03/62/30/362305_s.jpg"></a></td><td class="pb_descr"><p><a href="/building/367262/">Другой корпус</a><br><a href="/building/367723/">Ещё один дом</a></p><p class="sm">CC-BY-SA 4.0</p></td></tr>
 <tr><td class="pb_photo"><a href="/photo/314702/?vid=367264" class="prw"><img class="f" src="/photo/03/14/70/314702_s.jpg"></a></td><td class="pb_descr"><p class="sm"><b>3 июня 2025 г.</b><br>Автор: <a href="/author/18710/">Cat2000</a><br>Mark</p></td></tr>
+<tr><td class="pb_photo"><a href="/photo/314704/?vid=367264" class="prw"><img class="f" src="/photo/03/14/70/314704_s.jpg" alt="Планировка этажа"></a></td><td class="pb_descr"><p>Планировка этажа</p><p class="sm">CC-BY-SA 4.0</p></td></tr>
 <tr><td class="pb_photo"><a href="/photo/314703/?vid=367264" class="prw"><img class="f" src="/photo/03/14/70/314703_s.jpg"></a></td><td class="pb_descr"><p class="sm">Автор: <a href="/author/1/">Restricted</a><br>CC-BY-NC 4.0</p></td></tr>
 </table>
 <div class="sitecopy">Материалы сайта распространяются по лицензии CC-BY-SA, если не указано иное.</div>`;
@@ -78,8 +79,9 @@ test('city listing parses a full city record count and individual building/photo
 test('building photo parser restores all open-licensed photos for one building and skips ambiguous/restricted photos', () => {
   const $ = load(buildingFixture);
   const photos = parseBuildingPhotos($, '367264', 'https://domophoto.ru/building/367264/', $('.sitecopy').text());
-  assert.equal(photos.length, 2);
-  assert.deepEqual(photos.map((photo) => photo.id), ['380072', '314702']);
+  assert.equal(photos.length, 3);
+  assert.deepEqual(photos.map((photo) => photo.id), ['380072', '314702', '314704']);
+  assert.equal(photos[2].kind, 'plan');
   assert.equal(photos[0].license, 'Общественное достояние');
   assert.equal(photos[0].author, 'Cat2000');
   assert.equal(photos[1].license, 'CC-BY-SA (лицензия сайта по умолчанию)');
@@ -98,8 +100,21 @@ test('residential card parser extracts exact coordinates, metadata, and multiple
   assert.deepEqual(result.building.coordinates, { lat: 46.352715099923, lon: 48.067470788956 });
   assert.equal(result.building.series, '135Б');
   assert.equal(result.building.floors, '9');
-  assert.equal(result.building.photos.length, 2);
+  assert.equal(result.building.photos.length, 3);
   assert.equal(result.building.photos[1].id, '314702');
+  assert.equal(result.building.photos[2].kind, 'plan');
+});
+
+test('constructor catalogue exposes country-to-region relationships and known series', () => {
+  const temporary = temporaryState();
+  try {
+    const stream = new LiveDomofotoStream({ stateFile: temporary.file, cachedBuildings: () => [] });
+    stream.state.cities = parseCityCatalogue(cityCatalogueFixture);
+    const options = stream.catalogueOptions();
+    assert.deepEqual(options.countries, ['Беларусь', 'Казахстан', 'Россия']);
+    assert.equal(options.regionCountries['Россия, Астраханская область'], 'Россия');
+    assert.ok(options.series.includes('1-464Д'));
+  } finally { temporary.cleanup(); }
 });
 
 test('city bag samples unique localities before starting a new random cycle', () => {

@@ -118,6 +118,13 @@ function playableBuildings() {
 }
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'domoguess-api', cachedBuildings: playableBuildings().length, stream: liveDomofotoStream.status() }));
+app.get('/api/catalogue', async (_req, res) => {
+  try {
+    await liveDomofotoStream.refreshCityCatalogue();
+    res.set('Cache-Control', 'public, max-age=300').json(liveDomofotoStream.catalogueOptions());
+  } catch (error) { res.status(503).json({ error: error.message, ...liveDomofotoStream.catalogueOptions() }); }
+});
+
 app.get('/api/stats', (_req, res) => {
   const buildings = playableBuildings();
   res.json({ buildings: buildings.length, photos: buildings.reduce((sum, item) => sum + item.photos.filter((p) => p.playable !== false).length, 0), source: 'domophoto.ru', stream: liveDomofotoStream.status() });
@@ -127,15 +134,22 @@ app.get('/api/round', async (req, res) => {
   try {
     const houseFilter = req.query.houseFilter === 'multi' ? 'multi' : 'all';
     const gameMode = req.query.gameMode === 'series' ? 'series' : 'location';
+    const parseList = (value) => {
+      if (!value) return [];
+      if (typeof value === 'string' && value.startsWith('[')) { try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed.map((item) => String(item).trim()).filter(Boolean) : []; } catch { return []; } }
+      return String(value).split(',').map((item) => item.trim()).filter(Boolean);
+    };
+    const floors = parseList(req.query.floors).map(Number).filter((value) => Number.isInteger(value) && value >= 1 && value <= 100);
+    const config = { gameMode, floors, series: parseList(req.query.series), countries: parseList(req.query.countries), regions: parseList(req.query.regions), includePlans: req.query.includePlans === 'true' };
     // Each filter/mode has its own prepared queue. Multi-storey rounds never reuse
     // detached private houses, and series rounds only contain a known project code.
-    const building = await liveDomofotoStream.nextRound(houseFilter, { requireSeries: gameMode === 'series' });
-    const photos = building.photos.filter((photo) => photo.playable !== false && photo.url).map((photo) => ({
+    const building = await liveDomofotoStream.nextRound(houseFilter, config);
+    const photos = building.photos.filter((photo) => photo.playable !== false && photo.url && (config.includePlans || photo.kind !== 'plan')).map((photo) => ({
       id: photo.id, url: photo.url, pageUrl: photo.pageUrl,
-      author: photo.author, authorUrl: photo.authorUrl, license: photo.license
+      author: photo.author, authorUrl: photo.authorUrl, license: photo.license, kind: photo.kind || 'exterior'
     }));
     if (!photos.length) return res.status(503).json({ error: 'У найденного здания нет доступной фотографии.' });
-    const response = { id: createRoundToken(building), gameMode, houseFilter, photos };
+    const response = { id: createRoundToken(building), gameMode, houseFilter, config, photos };
     if (gameMode === 'series') response.seriesOptions = liveDomofotoStream.makeSeriesOptions(building.series);
     // The series answer and all location metadata remain server-side until submit.
     res.set('Cache-Control', 'no-store').json(response);

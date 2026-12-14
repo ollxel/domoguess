@@ -71,6 +71,10 @@ The city catalogue is shuffled as a cycle: a locality is not selected again unti
 
 The game supports multiple eligible photographs per building. Use the photo controls at the bottom of the viewer to inspect the other images of the same building.
 
+The game constructor is available in Settings. It combines exact floor counts (1–30), one or more building series, countries, and regions. Empty multi-select lists leave that dimension unrestricted; selecting countries narrows the region list. The filters are applied by the live server-side sampler, not just in the interface.
+
+Domofoto photo captions are checked for floor plans and drawings. These images are excluded by default; enable **Floor plans and blueprints** in the constructor to include them. Plan images are labeled in the photo viewer. Classification depends on the source photo title, alt text, or description, so an image with no descriptive metadata may not be recognized as a plan.
+
 ## Game modes
 
 ### Building selection
@@ -219,7 +223,8 @@ Useful API endpoints:
 
 - `GET /api/health` — server and scraper status
 - `GET /api/stats` — cache and stream statistics
-- `GET /api/round` — next building round
+- `GET /api/catalogue` — constructor options (countries, regions, series)
+- `GET /api/round` — next building round; accepts `houseFilter`, `gameMode`, `floors`, `series`, `countries`, `regions`, and `includePlans`
 - `POST /api/guess` — submit coordinates and calculate the score
 
 Run tests with `npm test`, build the local/desktop client with `npm run build`, or prepare the Vercel CDN output with `npm run build:vercel`.

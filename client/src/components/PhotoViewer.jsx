@@ -29,6 +29,7 @@ export default function PhotoViewer({ photos = [], photoIndex, onPhotoChange }) 
 
   return <section className="photo-stage">
     <div className="photo-backdrop" />
+    {photo.kind === 'plan' && <div className="photo-kind-badge">ПЛАНИРОВКА / ЧЕРТЁЖ</div>}
     <div ref={stageRef} className={`photo-canvas ${scale > 1 ? 'is-zoomed' : ''}`} onWheel={onWheel} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onDoubleClick={() => setScale(value => value > 1 ? 1 : 2)}>
       {!failed ? <img key={photo.url} className="building-photo" src={photo.url} alt="Фотография жилого дома" draggable="false" onError={() => setFailed(true)} style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }} /> : <div className="photo-empty"><div className="photo-empty-mark">⌂</div><strong>Фотография недоступна</strong><span>Проверьте доступность оригинала на Domofoto.</span></div>}
     </div>
