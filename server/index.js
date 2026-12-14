@@ -1,0 +1,155 @@
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getBuildings } from './storage.js';
+import { liveDomofotoStream } from './live-scraper.js';
+import { haversineKm, scoreForDistance } from './scoring.js';
+
+const app = express();
+const port = Number(process.env.PORT || 4179);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+app.disable('x-powered-by');
+app.use(express.json({ limit: '32kb' }));
+
+const MAP_STYLE_NAMES = new Set(['liberty', 'bright', 'positron', 'dark']);
+const MAP_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const mapResourceCache = new Map();
+const MAP_SPRITE_BASE = 'https://tiles.openfreemap.org/sprites/ofm_f384/ofm';
+
+async function fetchMapResource(cacheKey, url, { json = true } = {}) {
+  const cached = mapResourceCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  let lastError;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: json ? 'application/json' : 'image/png,application/octet-stream;q=0.9,*/*;q=0.8', 'User-Agent': 'DomoGuess-local-map-proxy/1.0' },
+        signal: AbortSignal.timeout(15_000)
+      });
+      if (!response.ok) throw new Error(`OpenFreeMap HTTP ${response.status}`);
+      if (json) {
+        const body = await response.text();
+        if (!body.trim()) throw new Error('OpenFreeMap вернул пустой JSON-ответ.');
+        const value = JSON.parse(body);
+        if (!value || typeof value !== 'object') throw new Error('Некорректный JSON OpenFreeMap.');
+        mapResourceCache.set(cacheKey, { value, expiresAt: Date.now() + MAP_CACHE_TTL_MS });
+        return value;
+      }
+      const value = Buffer.from(await response.arrayBuffer());
+      if (!value.length) throw new Error('OpenFreeMap вернул пустой файл спрайта.');
+      mapResourceCache.set(cacheKey, { value, expiresAt: Date.now() + MAP_CACHE_TTL_MS });
+      return value;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 350 * (2 ** attempt)));
+    }
+  }
+  throw new Error(`Не удалось загрузить ресурс карты после повторных попыток: ${lastError?.message || 'unknown error'}`);
+}
+
+app.get('/api/map/style/:name', async (req, res) => {
+  const name = String(req.params.name || '').toLowerCase();
+  if (!MAP_STYLE_NAMES.has(name)) return res.status(400).json({ error: 'Неизвестный стиль карты.' });
+  try {
+    const style = structuredClone(await fetchMapResource(`style:${name}`, `https://tiles.openfreemap.org/styles/${name}`));
+    // Proxy the JSON resources that MapLibre otherwise fetches directly from the
+    // public tile server. A transient empty sprite/TileJSON response used to cause
+    // JSON.parse("unexpected end of data") in the map worker.
+    style.sprite = '/api/map/sprite';
+    if (style.sources?.openmaptiles?.url) style.sources.openmaptiles.url = '/api/map/planet';
+    res.set({ 'Cache-Control': 'public, max-age=3600', 'Content-Type': 'application/json; charset=utf-8' }).json(style);
+  } catch (error) {
+    console.error('[Map style proxy]', error.message);
+    res.status(503).json({ error: error.message });
+  }
+});
+
+app.get('/api/map/planet', async (_req, res) => {
+  try {
+    const value = await fetchMapResource('planet-tilejson', 'https://tiles.openfreemap.org/planet');
+    res.set({ 'Cache-Control': 'public, max-age=3600', 'Content-Type': 'application/json; charset=utf-8' }).json(value);
+  } catch (error) {
+    console.error('[Map TileJSON proxy]', error.message);
+    res.status(503).json({ error: error.message });
+  }
+});
+
+for (const variant of ['', '@2x']) {
+  app.get(`/api/map/sprite${variant}.json`, async (_req, res) => {
+    try {
+      const value = await fetchMapResource(`sprite-json:${variant}`, `${MAP_SPRITE_BASE}${variant}.json`);
+      res.set({ 'Cache-Control': 'public, max-age=86400', 'Content-Type': 'application/json; charset=utf-8' }).json(value);
+    } catch (error) {
+      console.error('[Map sprite JSON proxy]', error.message);
+      res.status(503).json({ error: error.message });
+    }
+  });
+  app.get(`/api/map/sprite${variant}.png`, async (_req, res) => {
+    try {
+      const value = await fetchMapResource(`sprite-png:${variant}`, `${MAP_SPRITE_BASE}${variant}.png`, { json: false });
+      res.set({ 'Cache-Control': 'public, max-age=86400', 'Content-Type': 'image/png' }).send(value);
+    } catch (error) {
+      console.error('[Map sprite PNG proxy]', error.message);
+      res.status(503).json({ error: error.message });
+    }
+  });
+}
+
+function playableBuildings() {
+  return getBuildings().filter((item) => item.coordinates
+    && Number.isFinite(Number(item.coordinates.lat)) && Number.isFinite(Number(item.coordinates.lon))
+    && Array.isArray(item.photos) && item.photos.some((photo) => photo.playable !== false && photo.url));
+}
+
+app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'domoguess-api', cachedBuildings: playableBuildings().length, stream: liveDomofotoStream.status() }));
+app.get('/api/stats', (_req, res) => {
+  const buildings = playableBuildings();
+  res.json({ buildings: buildings.length, photos: buildings.reduce((sum, item) => sum + item.photos.filter((p) => p.playable !== false).length, 0), source: 'domophoto.ru', stream: liveDomofotoStream.status() });
+});
+
+app.get('/api/round', async (_req, res) => {
+  try {
+    // Wait for the live scraper to discover a fresh building. It keeps 3 more rounds
+    // prepared in the background while the player is inspecting the current photo.
+    const building = await liveDomofotoStream.nextRound();
+    const photos = building.photos.filter((photo) => photo.playable !== false && photo.url).map((photo) => ({
+      id: photo.id, url: photo.url, pageUrl: photo.pageUrl,
+      author: photo.author, authorUrl: photo.authorUrl, license: photo.license
+    }));
+    if (!photos.length) return res.status(503).json({ error: 'У найденного здания нет доступной фотографии.' });
+    // Coordinates and address remain server-side until POST /api/guess.
+    res.set('Cache-Control', 'no-store').json({
+      id: String(building.id), label: building.series || 'Жилой дом', floors: building.floors || null, photos
+    });
+  } catch (error) {
+    res.status(503).json({ error: error.message, stream: liveDomofotoStream.status() });
+  }
+});
+
+app.post('/api/guess', (req, res) => {
+  const { roundId, lat, lon } = req.body || {};
+  const guessLat = Number(lat), guessLon = Number(lon);
+  if (!roundId || !Number.isFinite(guessLat) || !Number.isFinite(guessLon) || Math.abs(guessLat) > 90 || Math.abs(guessLon) > 180) {
+    return res.status(400).json({ error: 'Нужны roundId и координаты lat/lon в допустимых диапазонах.' });
+  }
+  const building = playableBuildings().find((item) => String(item.id) === String(roundId));
+  if (!building) return res.status(404).json({ error: 'Раунд не найден. Запросите следующий раунд.' });
+  const distance = haversineKm({ lat: guessLat, lon: guessLon }, building.coordinates);
+  res.json({
+    distanceKm: Number(distance.toFixed(2)), score: scoreForDistance(distance), guess: { lat: guessLat, lon: guessLon }, actual: building.coordinates,
+    locationText: building.locationText, city: building.city, street: building.street,
+    series: building.series, floors: building.floors, construction: building.construction, sourceUrl: building.sourceUrl
+  });
+});
+
+if (process.env.NODE_ENV === 'production') {
+  const dist = path.join(root, 'client', 'dist');
+  app.use(express.static(dist, { maxAge: '1h' }));
+  app.get('/{*path}', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+}
+app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
+app.use((error, _req, res, _next) => { console.error(error); res.status(500).json({ error: error.message || 'Internal server error.' }); });
+app.listen(port, '127.0.0.1', () => {
+  liveDomofotoStream.start();
+  console.log(`DomoGuess API: http://127.0.0.1:${port} · live Domofoto scraper active`);
+});
