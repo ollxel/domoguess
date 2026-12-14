@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { ensureRoundTokenSecret } from './ensure-round-token-secret-lib.mjs';
 
 // Exercise the same root Express entry that Vercel discovers, without requiring
 // Vercel credentials or touching the live Domofoto scraper.
+const root = path.dirname(fileURLToPath(import.meta.url));
+const entrySource = fs.readFileSync(path.join(root, '..', 'index.js'), 'utf8');
+assert.match(entrySource, /import\s+express\s+from\s+['"]express['"]/);
+const vercelConfig = JSON.parse(fs.readFileSync(path.join(root, '..', 'vercel.json'), 'utf8'));
+assert.equal(vercelConfig.framework, 'express');
+assert.equal(vercelConfig.rewrites, undefined, 'Express backend routing must not use legacy internal rewrites');
 process.env.VERCEL = '1';
 process.env.NODE_ENV = 'production';
 ensureRoundTokenSecret();
