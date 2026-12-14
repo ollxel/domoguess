@@ -11,7 +11,7 @@
 - Added `/api/catalogue`; live smoke test returned 3,477 localities, 9 countries, 154 regions and 20 initial series choices.
 - Added plan-photo classification based on photo captions/alt/title; default excludes plans, opt-in includes them. Photo viewer labels recognized plan images.
 - Preserved existing all-residential / 2+ floors excluding private houses / series quiz modes.
-- `npm test`: 23/23 pass. `npm run build`, `npm run build:vercel`, and `npm run android:prepare` pass; Android staging includes `server/game-config.js`.
+- `npm test`: 23/23 pass. `npm run build`, `npm run build:vercel`, and `npm run android:prepare` pass; Android staging includes `server/game-config.js`. `npm ci` now passes after regenerating missing optional WASI dependency lock entries.
 - `npm run dist:mac` succeeded for Apple Silicon; generated `release/DomoGuess-1.1.3-mac-arm64.dmg` (~199 MiB).
 
 ## Bugs/Hypotheses
@@ -21,10 +21,9 @@
 - Final web/Vercel and Android staging runs pass; macOS DMG exists and `hdiutil verify` reports a valid checksum. A repeated local electron-builder invocation returned exit 1 after producing a valid DMG; GitHub release workflow will build all target platforms from the committed source.
 
 ## Next Steps
-1. Run final Vercel, web, Android staging, tests, and macOS package builds.
-2. Review final diff and update README/checkpoint.
-3. Commit, push `main`, create/push `v1.1.3` tag.
-4. Verify GitHub Actions builds Windows/Linux/macOS/Android and publishes release assets.
+1. Commit and push corrected lockfile.
+2. Delete and recreate remote `v1.1.3` tag at corrected commit to rerun release workflow.
+3. Verify GitHub Actions builds Windows/Linux/macOS/Android and publishes release assets.
 
 ## Files Touched
 - `AGENT_PROGRESS.md`
